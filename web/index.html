@@ -1,0 +1,390 @@
+<!DOCTYPE html>
+<html lang="uk">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>MEXC AI — Реальні дані та чесний бектест 100 монет (UA)</title>
+<style>
+  :root {
+    --bg: #070b14;
+    --card: #0f172a;
+    --card2: #162038;
+    --border: rgba(148, 163, 184, 0.18);
+    --text: #f1f5f9;
+    --muted: #94a3b8;
+    --green: #10b981;
+    --red: #f43f5e;
+    --blue: #38bdf8;
+    --amber: #f59e0b;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    line-height: 1.45;
+  }
+  .wrap { max-width: 1380px; margin: 0 auto; padding: 18px 20px 44px; }
+  .top {
+    display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center;
+    gap: 12px; padding: 14px 18px; background: var(--card);
+    border: 1px solid var(--border); border-radius: 14px; margin-bottom: 16px;
+  }
+  .top h1 { margin: 0; font-size: 18px; font-weight: 800; }
+  .sub { font-size: 12px; color: var(--muted); margin-top: 3px; }
+  .pill {
+    display: inline-flex; align-items: center; gap: 6px; padding: 5px 11px;
+    border-radius: 999px; font-size: 12px; font-weight: 700;
+    background: var(--card2); border: 1px solid var(--border); color: var(--blue);
+  }
+  .pill.ok { color: var(--green); border-color: rgba(16,185,129,0.4); }
+  .panel {
+    background: var(--card); border: 1px solid var(--border);
+    border-radius: 14px; padding: 16px; margin-bottom: 16px;
+  }
+  .ptitle {
+    font-size: 12.5px; font-weight: 800; text-transform: uppercase;
+    letter-spacing: 0.04em; color: var(--muted); margin: 0 0 12px;
+    display: flex; justify-content: space-between; flex-wrap: wrap; gap: 8px;
+  }
+  .grid-ctl { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; }
+  .field label { display: block; font-size: 11.5px; color: var(--muted); font-weight: 700; margin-bottom: 5px; }
+  .field input, .field select {
+    width: 100%; padding: 8px 10px; border-radius: 9px;
+    background: var(--card2); border: 1px solid var(--border);
+    color: var(--text); font-size: 13px; font-weight: 600;
+  }
+  .actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 14px; align-items: center; }
+  button {
+    border: none; border-radius: 10px; padding: 10px 16px; font-size: 13px; font-weight: 800;
+    cursor: pointer;
+  }
+  button:disabled { opacity: 0.5; cursor: not-allowed; }
+  .btn-main { background: linear-gradient(135deg, #10b981, #059669); color: #042114; }
+  .btn-sec { background: var(--card2); color: var(--text); border: 1px solid var(--border); }
+  .kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(175px, 1fr)); gap: 12px; margin-bottom: 16px; }
+  .kpi { background: var(--card); border: 1px solid var(--border); border-radius: 13px; padding: 13px 15px; }
+  .kpi .lbl { font-size: 11px; color: var(--muted); font-weight: 700; text-transform: uppercase; }
+  .kpi .val { font-size: 20px; font-weight: 900; margin-top: 4px; font-family: ui-monospace, monospace; }
+  .kpi .hint { font-size: 11.5px; color: var(--muted); margin-top: 3px; }
+  .pos { color: var(--green); }
+  .neg { color: var(--red); }
+  .tbl-wrap { overflow: auto; max-height: 410px; border: 1px solid var(--border); border-radius: 10px; }
+  table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+  th, td { padding: 8px 10px; border-bottom: 1px solid var(--border); text-align: left; }
+  th { background: rgba(22,32,56,0.75); color: var(--muted); font-size: 11px; text-transform: uppercase; position: sticky; top: 0; }
+  canvas { width: 100%; height: 260px; display: block; background: #090f1d; border-radius: 10px; }
+  .logbox {
+    margin-top: 10px; padding: 10px 12px; border-radius: 9px; background: #090f1d;
+    border: 1px solid var(--border); font-family: ui-monospace, monospace; font-size: 11.5px;
+    color: var(--muted); white-space: pre-wrap; max-height: 180px; overflow: auto; display: none;
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="top">
+    <div>
+      <h1>⚡ MEXC AI — Реальні дані та чесний бектест 100 монет (UA)</h1>
+      <div class="sub">100% реальні біржові свічки 1H + 8h фандинг • Без синтетики та прикрас • Підтримка GitHub Actions і локального ПК</div>
+    </div>
+    <span id="modeBadge" class="pill">⏳ Перевірка режиму...</span>
+  </div>
+
+  <div id="localControls" class="panel" style="display:none">
+    <div class="ptitle">
+      <span>⚙️ Локальний запуск завантаження реальних даних і бектесту</span>
+      <span id="jobStatus" style="color:var(--blue)">Готовий до запуску</span>
+    </div>
+    <div class="grid-ctl">
+      <div class="field">
+        <label>Пріоритетна біржа</label>
+        <select id="inEx">
+          <option value="MEXC" selected>MEXC Futures</option>
+          <option value="BINANCE">Binance Futures</option>
+          <option value="BYBIT">Bybit Futures</option>
+          <option value="GATEIO">Gate.io Futures</option>
+        </select>
+      </div>
+      <div class="field">
+        <label>Період (днів)</label>
+        <select id="inDays">
+          <option value="365" selected>365 днів (1 рік)</option>
+          <option value="180">180 днів (6 місяців)</option>
+          <option value="90">90 днів (3 місяці)</option>
+        </select>
+      </div>
+      <div class="field">
+        <label>Кількість монет</label>
+        <select id="inLimit">
+          <option value="100" selected>Усі 100 монет</option>
+          <option value="75">75 базових</option>
+          <option value="30">30 монет (швидко)</option>
+        </select>
+      </div>
+      <div class="field">
+        <label>Депозит ($ USDT)</label>
+        <input id="inDep" type="number" value="1000" min="50" step="50" />
+      </div>
+      <div class="field">
+        <label>Ризик на угоду (%)</label>
+        <input id="inRisk" type="number" value="1.75" min="0.25" max="3.0" step="0.25" />
+      </div>
+    </div>
+    <div class="actions">
+      <button id="btnRun" class="btn-main" onclick="runLocalBacktest()">▶ Завантажити реальні дані й порахувати</button>
+      <button class="btn-sec" onclick="loadLatestReport()">🔄 Оновити звіт</button>
+      <a href="../reports/trades_real.csv" download class="btn-sec" style="text-decoration:none;padding:10px 14px;border-radius:10px;font-size:13px;font-weight:800">📥 Завантажити trades_real.csv</a>
+      <a href="../reports/weekly_real.csv" download class="btn-sec" style="text-decoration:none;padding:10px 14px;border-radius:10px;font-size:13px;font-weight:800">📥 Завантажити weekly_real.csv</a>
+    </div>
+    <div id="logBox" class="logbox"></div>
+  </div>
+
+  <div class="kpis">
+    <div class="kpi"><div class="lbl">Оброблено реальних свічок</div><div id="kBars" class="val">--</div><div id="kCoins" class="hint">Монет: --</div></div>
+    <div class="kpi"><div class="lbl">Фінальний баланс (фікс.)</div><div id="kEq" class="val">--</div><div id="kRoi" class="hint">ROI: --</div></div>
+    <div class="kpi"><div class="lbl">Чистий Net R</div><div id="kNetR" class="val">--</div><div id="kCosts" class="hint">Комісії / прослизання: --</div></div>
+    <div class="kpi"><div class="lbl">Реальний Winrate</div><div id="kWr" class="val">--</div><div id="kTrades" class="hint">Угод: --</div></div>
+    <div class="kpi"><div class="lbl">Profit Factor</div><div id="kPf" class="val">--</div><div id="kDd" class="hint">Макс. просадка: --</div></div>
+  </div>
+
+  <div class="panel">
+    <div class="ptitle">
+      <span>📈 Крива балансу по тижнях (реальні свічки, основний сценарій)</span>
+      <span id="metaInfo" style="color:var(--muted)">Немає завантаженого звіту</span>
+    </div>
+    <canvas id="eqCanvas" width="1100" height="260"></canvas>
+  </div>
+
+  <div class="panel">
+    <div class="ptitle"><span>📊 Чесне порівняння сценаріїв на одних і тих самих реальних свічках</span></div>
+    <div class="tbl-wrap">
+      <table>
+        <thead>
+          <tr><th>Сценарій</th><th>Угод</th><th>Winrate</th><th>PF</th><th>Net R</th><th>Комісії R</th><th>Прослизання R</th><th>Фінал $</th><th>ROI %</th><th>Макс. DD</th></tr>
+        </thead>
+        <tbody id="scenBody"><tr><td colspan="10" style="text-align:center;color:var(--muted);padding:20px">Очікування звіту reports/latest_report.json...</td></tr></tbody>
+      </table>
+    </div>
+  </div>
+
+  <div class="panel">
+    <div class="ptitle"><span>📅 Потижневий результат (основний сценарій)</span></div>
+    <div class="tbl-wrap">
+      <table>
+        <thead>
+          <tr><th>Тиждень</th><th>Період</th><th>Угод</th><th>Winrate</th><th>Net R</th><th>Комісії R</th><th>Прослизання R</th><th>Фандинг R</th><th>Прибуток $</th><th>Баланс $</th></tr>
+        </thead>
+        <tbody id="weekBody"><tr><td colspan="10" style="text-align:center;color:var(--muted);padding:20px">Немає даних</td></tr></tbody>
+      </table>
+    </div>
+  </div>
+
+  <div class="panel">
+    <div class="ptitle"><span>📋 Журнал реальних угод (останні 250)</span></div>
+    <div class="tbl-wrap">
+      <table>
+        <thead>
+          <tr><th>Час UTC</th><th>Монета</th><th>Джерело</th><th>Напрям</th><th>Стратегія</th><th>Вхід</th><th>Вихід</th><th>Причина</th><th>Net R</th><th>Net $</th></tr>
+        </thead>
+        <tbody id="tradeBody"><tr><td colspan="10" style="text-align:center;color:var(--muted);padding:20px">Немає даних</td></tr></tbody>
+      </table>
+    </div>
+  </div>
+</div>
+
+<script>
+let isLocalServer = false;
+let pollTimer = null;
+
+async function init() {
+  const badge = document.getElementById("modeBadge");
+  try {
+    const r = await fetch("/api/health", { cache: "no-store" });
+    const j = await r.json();
+    if (j && j.ok && j.локальний_сервер) {
+      isLocalServer = true;
+      badge.className = "pill ok";
+      badge.textContent = "🟢 Локальний Python-сервер підключено";
+      document.getElementById("localControls").style.display = "block";
+    }
+  } catch (_) {
+    badge.className = "pill";
+    badge.textContent = "🌐 Статичний режим (GitHub Pages / звіт)";
+  }
+  await loadLatestReport();
+}
+
+async function loadLatestReport() {
+  let rep = null;
+  if (isLocalServer) {
+    try {
+      const r = await fetch("/api/report", { cache: "no-store" });
+      const j = await r.json();
+      if (j && j.ok) rep = j.звіт;
+    } catch (_) {}
+  } else {
+    for (const url of ["../reports/latest_report.json", "./reports/latest_report.json", "reports/latest_report.json"]) {
+      try {
+        const r = await fetch(url, { cache: "no-store" });
+        if (r.ok) { rep = await r.json(); break; }
+      } catch (_) {}
+    }
+  }
+  if (rep) renderReport(rep);
+}
+
+async function runLocalBacktest() {
+  const btn = document.getElementById("btnRun");
+  btn.disabled = true;
+  const payload = {
+    exchange: document.getElementById("inEx").value,
+    days: parseInt(document.getElementById("inDays").value, 10),
+    limit: parseInt(document.getElementById("inLimit").value, 10),
+    deposit: parseFloat(document.getElementById("inDep").value),
+    risk: parseFloat(document.getElementById("inRisk").value),
+  };
+  await fetch("/api/run", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  pollStatus();
+}
+
+async function pollStatus() {
+  clearTimeout(pollTimer);
+  const r = await fetch("/api/health", { cache: "no-store" });
+  const j = await r.json();
+  const st = j.завдання || {};
+  document.getElementById("jobStatus").textContent = st.статус || "";
+  const lb = document.getElementById("logBox");
+  if (st.останній_лог || st.помилка) {
+    lb.style.display = "block";
+    lb.textContent = st.помилка ? ("ПОМИЛКА: " + st.помилка) : st.останній_лог;
+  }
+  if (st.виконується) {
+    pollTimer = setTimeout(pollStatus, 2000);
+  } else {
+    document.getElementById("btnRun").disabled = false;
+    await loadLatestReport();
+  }
+}
+
+function renderReport(rep) {
+  const m = rep.мета || {};
+  const p = rep.основний_сценарій || {};
+  document.getElementById("metaInfo").textContent = `Оновлено: ${m.дата_utc || "--"} • Біржа: ${m.біржа || "--"}`;
+  document.getElementById("kBars").textContent = (m.усього_свічок || 0).toLocaleString("uk-UA");
+  document.getElementById("kCoins").textContent = `Активних монет: ${m.активних_монет || 0} / ${m.запитано_монет || 0}`;
+
+  const eqEl = document.getElementById("kEq");
+  eqEl.textContent = `$${(p.фінал_usd || 0).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  eqEl.className = "val " + ((p.roi_pct || 0) >= 0 ? "pos" : "neg");
+  document.getElementById("kRoi").textContent = `ROI: ${(p.roi_pct || 0) >= 0 ? "+" : ""}${(p.roi_pct || 0).toFixed(1)}%`;
+
+  const nrEl = document.getElementById("kNetR");
+  nrEl.textContent = `${(p.net_r || 0) >= 0 ? "+" : ""}${(p.net_r || 0).toFixed(1)}R`;
+  nrEl.className = "val " + ((p.net_r || 0) >= 0 ? "pos" : "neg");
+  document.getElementById("kCosts").textContent = `Комісії: ${(p.комісії_r || 0).toFixed(1)}R • Прослиз.: ${(p.прослизання_r || 0).toFixed(1)}R`;
+
+  document.getElementById("kWr").textContent = `${(p.winrate_pct || 0).toFixed(1)}%`;
+  document.getElementById("kTrades").textContent = `${p.угод || 0} угод (${p.виграшів || 0}W / ${p.збитків || 0}L)`;
+  document.getElementById("kPf").textContent = (p.profit_factor || 0).toFixed(2);
+  document.getElementById("kDd").textContent = `Макс. DD: ${(p.макс_просадка_pct || 0).toFixed(1)}% (${(p.макс_просадка_r || 0).toFixed(1)}R)`;
+
+  document.getElementById("scenBody").innerHTML = (rep.порівняння_сценаріїв || []).map(s => `
+    <tr>
+      <td><b>${s.назва}</b></td>
+      <td>${s.угод}</td>
+      <td>${s.winrate_pct.toFixed(1)}%</td>
+      <td>${s.profit_factor.toFixed(2)}</td>
+      <td class="${s.net_r >= 0 ? 'pos' : 'neg'}"><b>${s.net_r >= 0 ? '+' : ''}${s.net_r.toFixed(1)}R</b></td>
+      <td>${s.комісії_r.toFixed(1)}R</td>
+      <td>${s.прослизання_r.toFixed(1)}R</td>
+      <td><b>$${s.фінал_usd.toFixed(2)}</b></td>
+      <td class="${s.roi_pct >= 0 ? 'pos' : 'neg'}">${s.roi_pct >= 0 ? '+' : ''}${s.roi_pct.toFixed(1)}%</td>
+      <td class="neg">${s.макс_просадка_pct.toFixed(1)}%</td>
+    </tr>
+  `).join("");
+
+  const weeks = p.тижні || [];
+  document.getElementById("weekBody").innerHTML = weeks.map(w => `
+    <tr>
+      <td><b>${w.тиждень}</b></td>
+      <td>${w.початок} .. ${w.кінець}</td>
+      <td>${w.угод}</td>
+      <td>${w.winrate_pct.toFixed(1)}%</td>
+      <td class="${w.net_r >= 0 ? 'pos' : 'neg'}"><b>${w.net_r >= 0 ? '+' : ''}${w.net_r.toFixed(2)}R</b></td>
+      <td>${w.комісії_r.toFixed(2)}R</td>
+      <td>${w.прослизання_r.toFixed(2)}R</td>
+      <td>${w.фандинг_r >= 0 ? '+' : ''}${w.фандинг_r.toFixed(2)}R</td>
+      <td class="${w.прибуток_usd >= 0 ? 'pos' : 'neg'}">${w.прибуток_usd >= 0 ? '+' : '-'}$${Math.abs(w.прибуток_usd).toFixed(2)}</td>
+      <td><b>$${w.баланс_usd.toFixed(2)}</b></td>
+    </tr>
+  `).join("");
+
+  const trades = (p.угоди || []).slice(-250).reverse();
+  document.getElementById("tradeBody").innerHTML = trades.map(t => `
+    <tr>
+      <td style="font-family:ui-monospace,monospace">${t.time_utc}</td>
+      <td><b>${t.symbol}</b></td>
+      <td>${t.source}</td>
+      <td class="${t.direction === 'LONG' ? 'pos' : 'neg'}"><b>${t.direction}</b></td>
+      <td>${t.strategy}</td>
+      <td>${t.entry}</td>
+      <td>${t.exit}</td>
+      <td>${t.reason}</td>
+      <td class="${t.net_r >= 0 ? 'pos' : 'neg'}"><b>${t.net_r >= 0 ? '+' : ''}${t.net_r.toFixed(2)}R</b></td>
+      <td class="${t.net_usd >= 0 ? 'pos' : 'neg'}">${t.net_usd >= 0 ? '+' : '-'}$${Math.abs(t.net_usd).toFixed(2)}</td>
+    </tr>
+  `).join("");
+
+  drawChart(weeks, p.старт_usd || 1000);
+}
+
+function drawChart(weeks, startDep) {
+  const c = document.getElementById("eqCanvas");
+  const ctx = c.getContext("2d");
+  const W = c.width, H = c.height;
+  ctx.clearRect(0, 0, W, H);
+  if (!weeks || weeks.length < 2) return;
+
+  const vals = weeks.map(w => w.баланс_usd);
+  let minV = Math.min(startDep, ...vals), maxV = Math.max(startDep, ...vals);
+  const pad = Math.max((maxV - minV) * 0.12, 20);
+  minV -= pad; maxV += pad;
+  const L = 66, R = 18, T = 16, B = 24, pw = W - L - R, ph = H - T - B;
+
+  ctx.strokeStyle = "rgba(148,163,184,0.16)";
+  ctx.fillStyle = "#94a3b8";
+  ctx.font = "11px ui-monospace, monospace";
+  for (let i = 0; i <= 4; i++) {
+    const y = T + (ph * i) / 4;
+    const v = maxV - ((maxV - minV) * i) / 4;
+    ctx.beginPath(); ctx.moveTo(L, y); ctx.lineTo(W - R, y); ctx.stroke();
+    ctx.fillText("$" + Math.round(v), 8, y + 4);
+  }
+
+  const by = T + ((maxV - startDep) / (maxV - minV)) * ph;
+  ctx.strokeStyle = "rgba(245,158,11,0.5)";
+  ctx.setLineDash([4, 4]);
+  ctx.beginPath(); ctx.moveTo(L, by); ctx.lineTo(W - R, by); ctx.stroke();
+  ctx.setLineDash([]);
+
+  ctx.beginPath();
+  for (let i = 0; i < vals.length; i++) {
+    const x = L + (i / (vals.length - 1)) * pw;
+    const y = T + ((maxV - vals[i]) / (maxV - minV)) * ph;
+    if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+  }
+  ctx.strokeStyle = vals[vals.length - 1] >= startDep ? "#10b981" : "#f43f5e";
+  ctx.lineWidth = 2.4;
+  ctx.stroke();
+}
+
+init();
+</script>
+</body>
+</html>
