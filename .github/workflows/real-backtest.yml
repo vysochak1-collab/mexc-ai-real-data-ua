@@ -1,0 +1,111 @@
+name: Реальні дані та чесний бектест v26.9 (UA)
+
+on:
+  workflow_dispatch:
+    inputs:
+      exchange:
+        description: "Пріоритетна біржа для свічок"
+        required: true
+        default: "MEXC"
+        type: choice
+        options:
+          - MEXC
+          - GATEIO
+          - BINANCE
+          - BYBIT
+          - OKX
+      days:
+        description: "Глибина історії (днів)"
+        required: true
+        default: "365"
+        type: choice
+        options:
+          - "365"
+          - "180"
+          - "90"
+      limit:
+        description: "Кількість монет із пулу 100"
+        required: true
+        default: "100"
+        type: choice
+        options:
+          - "100"
+          - "75"
+          - "30"
+      deposit:
+        description: "Стартовий депозит ($ USDT)"
+        required: true
+        default: "1000"
+        type: string
+      risk:
+        description: "Ризик на угоду (%)"
+        required: true
+        default: "1.75"
+        type: string
+      save_to_repo:
+        description: "Зберегти звіт у папку reports/ репозиторію"
+        required: true
+        default: true
+        type: boolean
+
+permissions:
+  contents: write
+
+jobs:
+  fetch-and-backtest:
+    name: Завантаження 1H свічок та чесний A/B-розрахунок (v26.9 vs v26.6)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Отримати код репозиторію
+        uses: actions/checkout@v4
+
+      - name: Налаштувати Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Автоматична перевірка коду (димовий тест)
+        run: python3 tests/test_smoke.py
+
+      - name: Завантажити реальні 1H свічки та 8h фандинг
+        run: |
+          python3 scripts/fetch_real_data.py \
+            --exchange "${{ inputs.exchange || 'MEXC' }}" \
+            --days "${{ inputs.days || '365' }}" \
+            --limit "${{ inputs.limit || '100' }}" \
+            --workers 6
+
+      - name: Виконати чесний A/B-бектест v26.9 vs v26.6 на реальних свічках
+        run: |
+          python3 scripts/run_backtest.py \
+            --exchange "${{ inputs.exchange || 'MEXC' }}" \
+            --days "${{ inputs.days || '365' }}" \
+            --limit "${{ inputs.limit || '100' }}" \
+            --deposit "${{ inputs.deposit || '1000' }}" \
+            --risk "${{ inputs.risk || '1.75' }}" \
+            --no-fetch
+
+      - name: Опублікувати підсумок у GitHub Actions Summary
+        run: |
+          cat reports/summary_ua.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Зберегти звіти як артефакт для завантаження
+        uses: actions/upload-artifact@v4
+        with:
+          name: real-backtest-reports-v26-9-optimal-ua
+          path: |
+            reports/latest_report.json
+            reports/trades_real.csv
+            reports/weekly_real.csv
+            reports/summary_ua.md
+
+      - name: Закомітити оновлені звіти у репозиторій
+        if: ${{ inputs.save_to_repo != false }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add reports/latest_report.json reports/trades_real.csv reports/weekly_real.csv reports/summary_ua.md
+          if ! git diff --cached --quiet; then
+            git commit -m "Оновлено реальні дані та A/B-звіт бектесту v26.9 (UA)"
+            git push
+          fi
