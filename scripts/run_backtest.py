@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Чесний бектестер MEXC AI Trader (A/B-порівняння v26.9 vs v26.8 vs v26.6) на 100% РЕАЛЬНИХ історичних свічках (1H + 8h фандинг).
+Чесний бектестер MEXC AI Trader (A/B-порівняння v27.0 vs v26.9 vs v26.8 vs v26.6) на 100% РЕАЛЬНИХ історичних свічках (1H + 8h фандинг).
 Жодних синтетичних свічок чи вигаданих показників: якщо монета не має реальних свічок у базі SQLite — вона пропускається.
 Мова інтерфейсу, звітів і коментарів: виключно українська (UA).
 """
@@ -186,15 +186,18 @@ def evaluate_bar(s, i, btc_s, alt_breadth, brain, cfg):
     atr = max(s["atr14"][i], c * 0.004)
     ts = s["ts"][i]
     session = detect_session(ts)
-    ver = cfg.get("strategy_version", "v26.9")
-    is_v268 = ver in ("v26.8", "v26.9")
-    is_v269 = ver == "v26.9"
+    ver = cfg.get("strategy_version", "v27.0")
+    is_v268 = ver in ("v26.8", "v26.9", "v27.0")
+    is_v269 = ver in ("v26.9", "v27.0")
+    is_v270 = ver == "v27.0"
 
     start24 = max(0, i - 24)
     pdh = max(s["high"][start24:i])
     pdl = min(s["low"][start24:i])
     dist_pdl = max(-4.0, min(4.0, (c - pdl) / atr))
     dist_pdh = max(-4.0, min(4.0, (pdh - c) / atr))
+    start168 = max(0, i - 168)
+    low168 = min(s["low"][start168:i]) if i > start168 else pdl
 
     start48 = max(0, i - 47)
     hi48 = max(s["high"][start48 : i + 1])
@@ -395,8 +398,12 @@ def evaluate_bar(s, i, btc_s, alt_breadth, brain, cfg):
         ev_r = ev_l if direction == "LONG" else ev_s
         is_long = direction == "LONG"
 
+        if cfg.get("mute_london", False) and session == "LONDON":
+            return None
         s4_edge = 0.28 if is_v269 else 0.32
-        s4_ok = (session == "ASIA" or (session == "NY_PM" and park <= 1.15)) and park <= 1.55 and (
+        s4_sess_ok = (session == "ASIA") if is_v270 else (session == "ASIA" or (session == "NY_PM" and park <= 1.15))
+        s4_long_survive = (not is_v270) or (not is_long) or (mid_up or (c > low168 * 1.015))
+        s4_ok = s4_sess_ok and s4_long_survive and park <= 1.55 and (
             (is_long and (mid_range <= s4_edge or s["rsi14"][i] <= 38.0 or dist_do <= -0.85 or res_alpha <= -1.25)) or
             ((not is_long) and (mid_range >= (1.0 - s4_edge) or s["rsi14"][i] >= 62.0 or dist_do >= 0.85 or res_alpha >= 1.25))
         )
@@ -410,7 +417,8 @@ def evaluate_bar(s, i, btc_s, alt_breadth, brain, cfg):
 
         if is_v268:
             not_panic_fund = (abs(fbps) <= 6.0) if is_v269 else True
-            s1_win = session == "NY_PM" or hrs_to_fund <= 2.5 or abs(fz30) >= 1.40
+            s1_sess_ok = (session != "LONDON") if is_v270 else True
+            s1_win = s1_sess_ok and (session == "NY_PM" or hrs_to_fund <= 2.5 or abs(fz30) >= 1.40)
             s1_edge = not_panic_fund and (
                 ((fbps <= -1.50 or fz30 <= -1.40 or (ofi <= -0.55 and fbps <= -0.50)) and res_alpha <= 1.60)
                 if is_long
@@ -439,6 +447,11 @@ def evaluate_bar(s, i, btc_s, alt_breadth, brain, cfg):
 
             if (not is_long) and btc_reg > 0.5 and btc_tr > 0.25:
                 return None
+            # v27.0 Симетричний макро-захист для контртрендових LONG (S4/S1):
+            # забороняє ловити падаючі ножі проти ведмежого BTC або у структурному даунтренді монети (нижче EMA50 та EMA200)
+            if is_v270 and is_long and strat in ("S4_ASIA_RANGE_REVERT", "S1_NY_PM_FUNDING_DRIFT"):
+                if (btc_reg < -0.5 and btc_tr < -0.25) or ((not mid_up) and day_dir < -0.15):
+                    return None
             if session == "NY_OPEN" and ev_r < 0.15:
                 return None
         else:
@@ -503,7 +516,8 @@ def evaluate_bar(s, i, btc_s, alt_breadth, brain, cfg):
             else min(max(atr * 1.85, entry * 0.0240), entry * 0.0320) if is_swing
             else min(max(atr * 1.45, entry * 0.0175), entry * 0.0220)
         )
-        min_sl = min(max(atr * (0.95 if is_swing else 0.85), entry * (0.0080 if is_swing else 0.0070)), max_sl * 0.85)
+        min_sl_floor = (0.0120 if is_swing else 0.0115) if is_v270 else (0.0080 if is_swing else 0.0070)
+        min_sl = min(max(atr * (0.95 if is_swing else 0.85), entry * min_sl_floor), max_sl * 0.85)
         sl_dist = max(min_sl, min(max_sl, atr * (1.25 if is_swing else 1.10)))
         sl_price = entry - sl_dist if is_long else entry + sl_dist
 
@@ -606,7 +620,7 @@ def run_scenario(btc_s, coin_models, brain, cfg):
     tot_fund_r = 0.0
     tot_fee_r = 0.0
     tot_slip_r = 0.0
-    is_v269 = cfg.get("strategy_version", "v26.9") == "v26.9"
+    is_v269 = cfg.get("strategy_version", "v27.0") in ("v26.9", "v27.0")
 
     open_pos = {}
     cooldown = {}
@@ -934,9 +948,39 @@ def run_scenario(btc_s, coin_models, brain, cfg):
         w["прибуток_usd"] = round(w["прибуток_usd"], 2)
         w["баланс_usd"] = round(w["баланс_usd"], 2)
 
+    dir_summary = {}
+    for d_key in ("LONG", "SHORT"):
+        sub = [t for t in closed_trades if t["direction"] == d_key]
+        dw = sum(1 for t in sub if t["net_r"] > 0)
+        dgw = sum(t["net_r"] for t in sub if t["net_r"] > 0)
+        dgl = sum(abs(t["net_r"]) for t in sub if t["net_r"] <= 0)
+        dir_summary[d_key] = {
+            "угод": len(sub),
+            "winrate_pct": round((dw / len(sub) * 100.0) if sub else 0.0, 2),
+            "profit_factor": round((dgw / dgl) if dgl > 0 else 0.0, 2),
+            "net_r": round(sum(t["net_r"] for t in sub), 2),
+            "net_usd": round(sum(t["net_usd"] for t in sub), 2),
+        }
+
+    sess_summary = {}
+    for sk in ("ASIA", "LONDON", "NY_OPEN", "NY_PM"):
+        sub = [t for t in closed_trades if t["session"] == sk]
+        sw = sum(1 for t in sub if t["net_r"] > 0)
+        sgw = sum(t["net_r"] for t in sub if t["net_r"] > 0)
+        sgl = sum(abs(t["net_r"]) for t in sub if t["net_r"] <= 0)
+        sess_summary[sk] = {
+            "угод": len(sub),
+            "winrate_pct": round((sw / len(sub) * 100.0) if sub else 0.0, 2),
+            "profit_factor": round((sgw / sgl) if sgl > 0 else 0.0, 2),
+            "net_r": round(sum(t["net_r"] for t in sub), 2),
+            "net_usd": round(sum(t["net_usd"] for t in sub), 2),
+        }
+
     return {
         "назва": cfg["label"],
-        "версія_правил": cfg.get("strategy_version", "v26.9"),
+        "версія_правил": cfg.get("strategy_version", "v27.0"),
+        "напрямки": dir_summary,
+        "сесії": sess_summary,
         "угод": n_tr,
         "виграшів": wins,
         "збитків": n_tr - wins,
@@ -982,7 +1026,7 @@ def write_outputs(report: dict, out_dir: str = REPORTS_DIR):
             w.writerow(row)
 
     lines = [
-        f"# Чесний звіт бектесту v26.9 vs v26.8 vs v26.6 на реальних даних ({report['мета']['біржа']}, {report['мета']['днів']} днів)",
+        f"# Чесний звіт бектесту v27.0 vs v26.9 vs v26.8 vs v26.6 на реальних даних ({report['мета']['біржа']}, {report['мета']['днів']} днів)",
         "",
         f"- **Дата запуску (UTC):** `{report['мета']['дата_utc']}`",
         f"- **Активних монет із реальними свічками:** `{report['мета']['активних_монет']} / {report['мета']['запитано_монет']}`",
@@ -1013,6 +1057,34 @@ def write_outputs(report: dict, out_dir: str = REPORTS_DIR):
             f"| `{st_name}` | {st['угод']} | {st['winrate_pct']:.1f}% | {st['profit_factor']:.2f} | "
             f"`{st['net_r']:+.2f}R` | `${st['net_usd']:+,.2f}` |"
         )
+
+    if primary.get("напрямки"):
+        lines += [
+            "",
+            f"## Розбивка по напрямках ({primary['назва']})",
+            "",
+            "| Напрям | Угод | Winrate | Profit Factor | Net R | Net $ |",
+            "| :--- | :---: | :---: | :---: | :---: | :---: |",
+        ]
+        for dk, dv in primary["напрямки"].items():
+            lines.append(
+                f"| **{dk}** | {dv['угод']} | {dv['winrate_pct']:.1f}% | {dv['profit_factor']:.2f} | "
+                f"`{dv['net_r']:+.2f}R` | `${dv['net_usd']:+,.2f}` |"
+            )
+
+    if primary.get("сесії"):
+        lines += [
+            "",
+            f"## Розбивка по сесіях ({primary['назва']})",
+            "",
+            "| Сесія | Угод | Winrate | Profit Factor | Net R | Net $ |",
+            "| :--- | :---: | :---: | :---: | :---: | :---: |",
+        ]
+        for sk, sv in primary["сесії"].items():
+            lines.append(
+                f"| `{sk}` | {sv['угод']} | {sv['winrate_pct']:.1f}% | {sv['profit_factor']:.2f} | "
+                f"`{sv['net_r']:+.2f}R` | `${sv['net_usd']:+,.2f}` |"
+            )
 
     md_text = "\n".join(lines) + "\n"
     with open(os.path.join(out_dir, "summary_ua.md"), "w", encoding="utf-8") as f:
@@ -1084,21 +1156,21 @@ def main():
         "entry_slip": 0.0002, "stop_slip": 0.0005, "allowed_strategies": None,
     }
 
-    # Пряме A/B-порівняння v26.9 (PRO) проти v26.8 та старої v26.6 на тих самих реальних свічках
-    # Пряме A/B-порівняння оптимального профілю Баланс+ (Half-Kelly 1.75% + 25% + DD-щит) проти інших режимів
+    # Пряме A/B-порівняння v27.0 (4 симетричні правки) проти v26.9, v26.8 та v26.6 на тих самих реальних свічках
+    # (label, ver, mk, tk, reinv, allowed, risk, dd_sh, prob_thr, daily_cap, max_slots, mute_london)
     scenarios_spec = [
-        ("v26.9 OPTIMAL (Баланс+ 1.75% • 25% реінв. • DD-щит)", "v26.9", 0.0000, 0.00020, 0.25, None, args.risk, 0.20),
-        ("v26.9 OPTIMAL (Баланс+ 1.75% • Фіксований • DD-щит)", "v26.9", 0.0000, 0.00020, 0.00, None, args.risk, 0.20),
-        ("v26.9 OPTIMAL (Баланс+ 1.75% • 50% реінв. • DD-щит)", "v26.9", 0.0000, 0.00020, 0.50, None, args.risk, 0.20),
-        ("v26.9 (Спокійний 1.25% • 25% реінв. • DD-щит)", "v26.9", 0.0000, 0.00020, 0.25, None, 1.25, 0.18),
-        ("v26.9 (Агресивний 3.0% • 25% реінв. • без щита)", "v26.9", 0.0000, 0.00020, 0.25, None, 3.00, 0.00),
-        ("v26.8 (Аудит 1.5% • Фіксований)", "v26.8", 0.0000, 0.00020, 0.00, None, 1.50, 0.00),
-        ("v26.6 (Стара 1.5% • Фіксований)", "v26.6", 0.0000, 0.00020, 0.00, None, 1.50, 0.00),
-        ("v26.9 OPTIMAL • MEXC API (0.06% / 0.08%) • DD-щит", "v26.9", 0.0006, 0.00080, 0.25, None, args.risk, 0.20),
+        ("v27.0 PRO (1.75% • 25% реінв. • DD-щит)",           "v27.0", 0.0000, 0.00020, 0.25, None, args.risk, 0.20, 0.59, 4, 4, False),
+        ("v27.0 PRO (1.75% • Фіксований • DD-щит)",           "v27.0", 0.0000, 0.00020, 0.00, None, args.risk, 0.20, 0.59, 4, 4, False),
+        ("v27.0 PRO (1.75% • 50% реінв. • DD-щит)",           "v27.0", 0.0000, 0.00020, 0.50, None, args.risk, 0.20, 0.59, 4, 4, False),
+        ("v27.0 (Спокійний 1.25% • 25% реінв. • DD-щит)",     "v27.0", 0.0000, 0.00020, 0.25, None, 1.25,      0.18, 0.59, 4, 4, False),
+        ("v27.0 (Без сесії LONDON • 1.75% • 25% реінв.)",     "v27.0", 0.0000, 0.00020, 0.25, None, args.risk, 0.20, 0.59, 4, 4, True),
+        ("v26.9 OPTIMAL (1.75% • 25% реінв. • DD-щит)",       "v26.9", 0.0000, 0.00020, 0.25, None, args.risk, 0.20, 0.55, 7, 6, False),
+        ("v26.8 (Аудит 1.5% • Фіксований)",                   "v26.8", 0.0000, 0.00020, 0.00, None, 1.50,      0.00, 0.55, 7, 6, False),
+        ("v26.6 (Стара 1.5% • Фіксований)",                   "v26.6", 0.0000, 0.00020, 0.00, None, 1.50,      0.00, 0.55, 7, 6, False),
     ]
 
     results = []
-    for label, s_ver, mk, tk, reinv, allowed, r_pct, dd_sh in scenarios_spec:
+    for label, s_ver, mk, tk, reinv, allowed, r_pct, dd_sh, p_thr, d_cap, m_sl, m_lon in scenarios_spec:
         c = dict(base_cfg)
         c["label"] = label
         c["strategy_version"] = s_ver
@@ -1108,6 +1180,10 @@ def main():
         c["allowed_strategies"] = allowed
         c["risk_pct"] = r_pct
         c["dd_shield_at"] = dd_sh
+        c["prob_thr"] = p_thr
+        c["daily_cap"] = d_cap
+        c["max_slots"] = m_sl
+        c["mute_london"] = m_lon
         res = run_scenario(btc_s, coin_models, brain, c)
         results.append(res)
 
@@ -1118,7 +1194,7 @@ def main():
 
     report = {
         "мета": {
-            "версія": "v26.9-optimal-ua",
+            "версія": "v27.0-pro-ua",
             "дата_utc": datetime.datetime.now(tz=datetime.timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC"),
             "біржа": args.exchange,
             "днів": args.days,

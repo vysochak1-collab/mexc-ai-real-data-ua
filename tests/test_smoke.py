@@ -75,17 +75,20 @@ def main():
         c6 = dict(base_cfg, label="Тест v26.6", strategy_version="v26.6")
         c8 = dict(base_cfg, label="Тест v26.8", strategy_version="v26.8")
         c9 = dict(base_cfg, label="Тест v26.9 Optimal", strategy_version="v26.9", risk_pct=1.75, reinvest_share=0.25, dd_shield_at=0.20)
+        c10 = dict(base_cfg, label="Тест v27.0 PRO", strategy_version="v27.0", risk_pct=1.75, reinvest_share=0.25, dd_shield_at=0.20, prob_thr=0.59, daily_cap=4, max_slots=4)
         r6 = run_scenario(btc_s, coin_models, brain, c6)
         r8 = run_scenario(btc_s, coin_models, brain, c8)
         r9 = run_scenario(btc_s, coin_models, brain, c9)
+        r10 = run_scenario(btc_s, coin_models, brain, c10)
         rep = {
             "мета": {
                 "версія": "test-ab", "дата_utc": "2026-12-13 00:00:00 UTC", "біржа": "MEXC",
                 "днів": 30, "запитано_монет": 5, "активних_монет": 5,
                 "усього_свічок": 320 * 6, "джерела": {"TEST": 6},
             },
-            "основний_сценарій": r9,
+            "основний_сценарій": r10,
             "порівняння_сценаріїв": [
+                {k: v for k, v in r10.items() if k not in ("угоди", "тижні")},
                 {k: v for k, v in r9.items() if k not in ("угоди", "тижні")},
                 {k: v for k, v in r8.items() if k not in ("угоди", "тижні")},
                 {k: v for k, v in r6.items() if k not in ("угоди", "тижні")},
@@ -96,8 +99,8 @@ def main():
         assert os.path.exists(os.path.join(tmp, "trades_real.csv"))
         assert os.path.exists(os.path.join(tmp, "weekly_real.csv"))
         assert os.path.exists(os.path.join(tmp, "summary_ua.md"))
-        assert "v26.9 vs v26.8 vs v26.6" in md
-    print("OK: Усі димові та A/B тести (v26.9 Optimal vs v26.8 vs v26.6) пройшли без помилок!")
+        assert "v27.0 vs v26.9 vs v26.8 vs v26.6" in md and "Розбивка по напрямках" in md and "Розбивка по сесіях" in md
+    print("OK: Усі димові та A/B тести (v27.0 PRO vs v26.9 vs v26.8 vs v26.6) пройшли без помилок!")
 
 
 if __name__ == "__main__":
