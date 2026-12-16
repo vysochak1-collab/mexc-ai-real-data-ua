@@ -1,4 +1,4 @@
-name: Раунд 5 (v27.5) — Фінальний контрольний тест (250 монет, UA)
+name: Раунд 6 (v27.6) — Двигун максимального прибутку (повний рік, 250 монет, UA)
 
 on:
   workflow_dispatch:
@@ -39,9 +39,9 @@ on:
         default: "1000"
         type: string
       risk:
-        description: "Фіксований ризик на угоду (%)"
+        description: "Динамічний ризик на угоду (%)"
         required: true
-        default: "1.50"
+        default: "2.00"
         type: string
       save_to_repo:
         description: "Зберегти звіти у папку reports/ репозиторію"
@@ -53,10 +53,10 @@ permissions:
   contents: write
 
 jobs:
-  final-test-250:
-    name: 250 реальних монет (1H+4H) + Фінальний тест v27.5 (8 збірок + 9 ризиків)
+  profit-engine-250:
+    name: 250 монет (повні 12 міс. 1H+4H) + Двигун прибутку v27.6
     runs-on: ubuntu-latest
-    timeout-minutes: 35
+    timeout-minutes: 40
     steps:
       - name: Отримати код репозиторію
         uses: actions/checkout@v4
@@ -69,44 +69,44 @@ jobs:
       - name: Автоматична перевірка коду (димовий тест)
         run: python3 tests/test_smoke.py
 
-      - name: Завантажити реальні 1H свічки та 8h фандинг (до 250 монет)
+      - name: Завантажити ПОВНИЙ рік реальних 1H свічок та 8h фандингу (до 250 монет)
         run: |
           python3 scripts/fetch_real_data.py \
             --exchange "${{ inputs.exchange || 'MEXC' }}" \
             --days "${{ inputs.days || '365' }}" \
             --limit "${{ inputs.limit || '250' }}" \
-            --workers 8
+            --workers 5
 
-      - name: Запустити Раунд 5 (v27.5) — Фінальний контрольний тест
+      - name: Запустити Раунд 6 (v27.6) — Двигун прибутку (8 архітектур + 10 ризик-профілів)
         run: |
-          python3 scripts/final_router_test.py \
+          python3 scripts/profit_engine_test.py \
             --exchange "${{ inputs.exchange || 'MEXC' }}" \
             --days "${{ inputs.days || '365' }}" \
             --limit "${{ inputs.limit || '250' }}" \
             --deposit "${{ inputs.deposit || '1000' }}" \
-            --risk "${{ inputs.risk || '1.50' }}" \
+            --risk "${{ inputs.risk || '2.00' }}" \
             --no-fetch
 
       - name: Опублікувати звіт у GitHub Actions Summary
         run: |
-          cat reports/final_v27_5_ua.md >> "$GITHUB_STEP_SUMMARY"
+          cat reports/profit_v27_6_ua.md >> "$GITHUB_STEP_SUMMARY"
 
       - name: Зберегти звіти як артефакт для завантаження
         uses: actions/upload-artifact@v4
         with:
-          name: real-final-test-250-v27-5-ua
+          name: real-profit-engine-250-v27-6-ua
           path: |
-            reports/final_v27_5_ua.md
-            reports/final_v27_5_ua.json
-            reports/final_v27_5_trades.csv
+            reports/profit_v27_6_ua.md
+            reports/profit_v27_6_ua.json
+            reports/profit_v27_6_trades.csv
 
       - name: Закомітити оновлені звіти у репозиторій
         if: ${{ inputs.save_to_repo != false }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add reports/final_v27_5_ua.md reports/final_v27_5_ua.json reports/final_v27_5_trades.csv
+          git add reports/profit_v27_6_ua.md reports/profit_v27_6_ua.json reports/profit_v27_6_trades.csv
           if ! git diff --cached --quiet; then
-            git commit -m "Оновлено Раунд 5 (v27.5): фінальний контрольний тест (250 монет, UA)"
+            git commit -m "Оновлено Раунд 6 (v27.6): двигун максимального прибутку (250 монет, повний рік, UA)"
             git push
           fi
