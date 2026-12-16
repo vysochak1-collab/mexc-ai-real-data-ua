@@ -1,4 +1,4 @@
-name: Раунд 4 — Турнір 13 стратегій по 4 станах ринку (250 монет, UA)
+name: Раунд 5 (v27.5) — Фінальний контрольний тест (250 монет, UA)
 
 on:
   workflow_dispatch:
@@ -53,8 +53,8 @@ permissions:
   contents: write
 
 jobs:
-  regime-tournament-250:
-    name: 250 реальних монет (1H+4H) + Турнір 13 стратегій по 4 режимах
+  final-test-250:
+    name: 250 реальних монет (1H+4H) + Фінальний тест v27.5 (8 збірок + 9 ризиків)
     runs-on: ubuntu-latest
     timeout-minutes: 35
     steps:
@@ -77,9 +77,9 @@ jobs:
             --limit "${{ inputs.limit || '250' }}" \
             --workers 8
 
-      - name: Запустити Раунд 4 — Турнір 13 стратегій + Авто-Роутер
+      - name: Запустити Раунд 5 (v27.5) — Фінальний контрольний тест
         run: |
-          python3 scripts/regime_tournament.py \
+          python3 scripts/final_router_test.py \
             --exchange "${{ inputs.exchange || 'MEXC' }}" \
             --days "${{ inputs.days || '365' }}" \
             --limit "${{ inputs.limit || '250' }}" \
@@ -89,24 +89,24 @@ jobs:
 
       - name: Опублікувати звіт у GitHub Actions Summary
         run: |
-          cat reports/regime_tournament_ua.md >> "$GITHUB_STEP_SUMMARY"
+          cat reports/final_v27_5_ua.md >> "$GITHUB_STEP_SUMMARY"
 
       - name: Зберегти звіти як артефакт для завантаження
         uses: actions/upload-artifact@v4
         with:
-          name: real-regime-tournament-250-v27-4-ua
+          name: real-final-test-250-v27-5-ua
           path: |
-            reports/regime_tournament_ua.md
-            reports/regime_tournament_ua.json
-            reports/regime_best_trades.csv
+            reports/final_v27_5_ua.md
+            reports/final_v27_5_ua.json
+            reports/final_v27_5_trades.csv
 
       - name: Закомітити оновлені звіти у репозиторій
         if: ${{ inputs.save_to_repo != false }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add reports/regime_tournament_ua.md reports/regime_tournament_ua.json reports/regime_best_trades.csv
+          git add reports/final_v27_5_ua.md reports/final_v27_5_ua.json reports/final_v27_5_trades.csv
           if ! git diff --cached --quiet; then
-            git commit -m "Оновлено Раунд 4: турнір 13 стратегій по 4 станах ринку (250 монет, UA)"
+            git commit -m "Оновлено Раунд 5 (v27.5): фінальний контрольний тест (250 монет, UA)"
             git push
           fi
