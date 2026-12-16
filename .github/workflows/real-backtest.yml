@@ -1,4 +1,4 @@
-name: Реальні дані, v27.1 та Турнір 11 стратегій (UA)
+name: Раунд 2 — Трендова лабораторія та оптимізація прибутку (UA)
 
 on:
   workflow_dispatch:
@@ -38,7 +38,7 @@ on:
         default: "1000"
         type: string
       risk:
-        description: "Ризик на угоду (%)"
+        description: "Базовий ризик на угоду (%)"
         required: true
         default: "1.75"
         type: string
@@ -52,8 +52,8 @@ permissions:
   contents: write
 
 jobs:
-  fetch-and-backtest:
-    name: Реальні 1H свічки + v27.1 + Турнір 11 стратегій
+  trend-lab-backtest:
+    name: Реальні 1H свічки + Раунд 2 (13 стратегій + 10 ризик-профілів)
     runs-on: ubuntu-latest
     steps:
       - name: Отримати код репозиторію
@@ -75,9 +75,9 @@ jobs:
             --limit "${{ inputs.limit || '100' }}" \
             --workers 6
 
-      - name: Виконати A/B-бектест v27.1 vs v27.0 vs v26.9 vs v26.6
+      - name: Запустити Раунд 2 — Трендову лабораторію та матрицю ризиків
         run: |
-          python3 scripts/run_backtest.py \
+          python3 scripts/trend_lab.py \
             --exchange "${{ inputs.exchange || 'MEXC' }}" \
             --days "${{ inputs.days || '365' }}" \
             --limit "${{ inputs.limit || '100' }}" \
@@ -85,43 +85,26 @@ jobs:
             --risk "${{ inputs.risk || '1.75' }}" \
             --no-fetch
 
-      - name: Виконати Турнір 11 незалежних стратегій (H1 vs H2)
+      - name: Опублікувати звіт у GitHub Actions Summary
         run: |
-          python3 scripts/strategy_tournament.py \
-            --exchange "${{ inputs.exchange || 'MEXC' }}" \
-            --days "${{ inputs.days || '365' }}" \
-            --limit "${{ inputs.limit || '100' }}" \
-            --deposit "${{ inputs.deposit || '1000' }}" \
-            --risk "${{ inputs.risk || '1.75' }}" \
-            --no-fetch
+          cat reports/trend_lab_ua.md >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Опублікувати обидва звіти у GitHub Actions Summary
-        run: |
-          cat reports/tournament_ua.md >> "$GITHUB_STEP_SUMMARY"
-          echo "" >> "$GITHUB_STEP_SUMMARY"
-          echo "---" >> "$GITHUB_STEP_SUMMARY"
-          echo "" >> "$GITHUB_STEP_SUMMARY"
-          cat reports/summary_ua.md >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Зберегти всі звіти як артефакт для завантаження
+      - name: Зберегти звіти як артефакт для завантаження
         uses: actions/upload-artifact@v4
         with:
-          name: real-backtest-tournament-v27-1-ua
+          name: real-trend-lab-v27-2-ua
           path: |
-            reports/tournament_ua.md
-            reports/tournament_ua.json
-            reports/summary_ua.md
-            reports/latest_report.json
-            reports/trades_real.csv
-            reports/weekly_real.csv
+            reports/trend_lab_ua.md
+            reports/trend_lab_ua.json
+            reports/best_trades_real.csv
 
       - name: Закомітити оновлені звіти у репозиторій
         if: ${{ inputs.save_to_repo != false }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add reports/tournament_ua.md reports/tournament_ua.json reports/summary_ua.md reports/latest_report.json reports/trades_real.csv reports/weekly_real.csv
+          git add reports/trend_lab_ua.md reports/trend_lab_ua.json reports/best_trades_real.csv
           if ! git diff --cached --quiet; then
-            git commit -m "Оновлено реальні дані: v27.1 та Турнір 11 стратегій (UA)"
+            git commit -m "Оновлено Раунд 2: Трендова лабораторія та матриця ризиків (UA)"
             git push
           fi
