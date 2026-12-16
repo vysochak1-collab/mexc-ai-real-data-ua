@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """
-Раунд 2 — Трендова лабораторія та оптимізатор ризику/реінвесту на 100% РЕАЛЬНИХ 1H свічках (UA).
-1) Перевіряє стійкість переможця T1 (48h / 72h / 96h / 120h, трейл 2.0 / 2.2 / 2.6 / 3.0 ATR, 2-швидкісний трейл, 24/7 vs сон).
-2) Переводить V1 (стиснення), RS1 (лідери BTC) і T2 (відкат EMA50/200) з фіксованого 2.2R на вільний трендовий трейл.
-3) Порівнює 10 конфігурацій ризику, реінвесту, слотів і м'якого DD-щита на найкращій стратегії на тих самих реальних свічках.
+Раунд 3 — Контрольний тест на 250 реальних монетах (MEXC 1H + 8h фандинг, UA).
+1) Порівнює T1 (72H / 96H / 120H) із жорстким контролем max_same=2 та ATR<=3.2% проти старої версії Раунду 2 (max_same=3, ATR<=3.6%).
+2) Перевіряє фільтр боковику BTC (BTC Chop Guard), вимкнення LONDON / NY_OPEN та зв'язку T1 + M2 VWAP на 250 монетах.
+3) Порівнює 10 режимів ризику та реінвесту (фіксований, квартальний, тижневий, 4 vs 6 слотів) + перевірку залежності від викидів (без ТОП-1 / ТОП-3 угод).
 """
 
 import argparse
@@ -14,11 +14,18 @@ import math
 import os
 import sqlite3
 import sys
+from collections import deque
 
 ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT_DIR, "scripts"))
 
-from fetch_real_data import DEFAULT_DB_PATH, init_db, load_coins_config, load_symbol_dataset
+from fetch_real_data import (
+    DEFAULT_DB_PATH,
+    init_db,
+    load_active_universe,
+    load_coins_config,
+    load_symbol_dataset,
+)
 from run_backtest import (
     REPORTS_DIR,
     detect_session,
@@ -29,168 +36,233 @@ from run_backtest import (
 )
 
 
-def precompute_trend_extra(s):
-    """Каузальні канали Donchian (48/72/96/120h) та стиснення волатильності (без заглядання у майбутнє)."""
-    n = s["n"]
-    hi, lo, cl = s["high"], s["low"], s["close"]
-
-    don_hi = {p: [0.0] * n for p in (48, 72, 96, 120)}
-    don_lo = {p: [0.0] * n for p in (48, 72, 96, 120)}
-    squeeze_pct = [0.5] * n
-    rng24 = [0.0] * n
-
+def sliding_max_prev(arr, period: int):
+    """O(n) максимум на попередніх period барах [i-period .. i-1] без заглядання у майбутнє."""
+    n = len(arr)
+    out = [0.0] * n
+    dq = deque()
     for i in range(n):
-        if i >= 24:
-            h24 = max(hi[i - 24 : i])
-            l24 = min(lo[i - 24 : i])
-            rng24[i] = (h24 - l24) / max(cl[i], 1e-9)
+        if i == 0:
+            out[0] = arr[0]
+            continue
+        idx_add = i - 1
+        v = arr[idx_add]
+        while dq and arr[dq[-1]] <= v:
+            dq.pop()
+        dq.append(idx_add)
+        left = i - period
+        while dq and dq[0] < left:
+            dq.popleft()
+        out[i] = arr[dq[0]]
+    return out
+
+
+def sliding_min_prev(arr, period: int):
+    """O(n) мінімум на попередніх period барах [i-period .. i-1] без заглядання у майбутнє."""
+    n = len(arr)
+    out = [0.0] * n
+    dq = deque()
+    for i in range(n):
+        if i == 0:
+            out[0] = arr[0]
+            continue
+        idx_add = i - 1
+        v = arr[idx_add]
+        while dq and arr[dq[-1]] >= v:
+            dq.pop()
+        dq.append(idx_add)
+        left = i - period
+        while dq and dq[0] < left:
+            dq.popleft()
+        out[i] = arr[dq[0]]
+    return out
+
+
+def precompute_trend_extra(s):
+    """O(n) розрахунок каналів Donchian (72/96/120h), VWAP 48h та волатильності без заглядання у майбутнє."""
+    n = s["n"]
+    hi, lo, cl, vo = s["high"], s["low"], s["close"], s["vol"]
+    atr = s["atr14"]
+
+    don_hi = {p: sliding_max_prev(hi, p) for p in (72, 96, 120)}
+    don_lo = {p: sliding_min_prev(lo, p) for p in (72, 96, 120)}
+
+    vwap48 = [0.0] * n
+    vwap_sd48 = [0.0] * n
+    pref_pxv = [0.0] * (n + 1)
+    pref_v = [0.0] * (n + 1)
+    pref_c = [0.0] * (n + 1)
+    pref_c2 = [0.0] * (n + 1)
+    for i in range(n):
+        tp = (hi[i] + lo[i] + cl[i]) / 3.0
+        v = max(vo[i], 1e-3)
+        pref_pxv[i + 1] = pref_pxv[i] + tp * v
+        pref_v[i + 1] = pref_v[i] + v
+        pref_c[i + 1] = pref_c[i] + cl[i]
+        pref_c2[i + 1] = pref_c2[i] + cl[i] * cl[i]
+        left = max(0, i - 47)
+        cnt = i - left + 1
+        sv = pref_v[i + 1] - pref_v[left]
+        vw = (pref_pxv[i + 1] - pref_pxv[left]) / sv if sv > 0 else cl[i]
+        vwap48[i] = vw
+        if cnt >= 12:
+            mc = (pref_c[i + 1] - pref_c[left]) / cnt
+            var = max(0.0, (pref_c2[i + 1] - pref_c2[left]) / cnt - mc * mc)
+            sd = math.sqrt(var + (mc - vw) * (mc - vw))
+            vwap_sd48[i] = max(sd, atr[i] * 0.5)
         else:
-            rng24[i] = (hi[i] - lo[i]) / max(cl[i], 1e-9)
+            vwap_sd48[i] = max(atr[i], cl[i] * 0.005)
 
-        for p in (48, 72, 96, 120):
-            if i >= p:
-                don_hi[p][i] = max(hi[i - p : i])
-                don_lo[p][i] = min(lo[i - p : i])
-            else:
-                don_hi[p][i] = hi[i]
-                don_lo[p][i] = lo[i]
-
-        if i >= 168:
-            win = rng24[i - 168 : i]
-            cur_r = rng24[i]
-            squeeze_pct[i] = sum(1 for x in win if x < cur_r) / len(win)
+    r24 = [0.0] * n
+    for i in range(24, n):
+        r24[i] = math.log(cl[i] / max(cl[i - 24], 1e-9))
 
     s["don_hi"] = don_hi
     s["don_lo"] = don_lo
-    s["squeeze_pct"] = squeeze_pct
+    s["vwap48"] = vwap48
+    s["vwap_sd48"] = vwap_sd48
+    s["r24"] = r24
     return s
 
 
-def make_trend_sig(direction, entry, sl_dist, trail_atr, max_hold=168, rank=1.0, adapt_after_r=0.0, adapt_atr=1.6, be_at_r=0.0):
-    is_l = direction == "LONG"
-    sl_px = entry - sl_dist if is_l else entry + sl_dist
-    return {
-        "direction": direction,
-        "entry": entry,
-        "sl_price": sl_px,
-        "sl_dist": sl_dist,
-        "sl_frac": sl_dist / entry,
-        "trail_atr": trail_atr,
-        "adapt_after_r": adapt_after_r,
-        "adapt_atr": adapt_atr,
-        "be_at_r": be_at_r,
-        "max_hold": max_hold,
-        "rank": rank,
-    }
+def precompute_btc_chop(btc_s):
+    """Каузальний індикатор стану BTC: бик/ведмідь, 3h імпульс та фільтр глухого боковику (Chop)."""
+    n = btc_s["n"]
+    cl, hi, lo, atr = btc_s["close"], btc_s["high"], btc_s["low"], btc_s["atr14"]
+    e50, e200 = btc_s["ema50"], btc_s["ema200"]
+
+    hi24 = sliding_max_prev(hi, 24)
+    lo24 = sliding_min_prev(lo, 24)
+    bull = [False] * n
+    bear = [False] * n
+    r3 = [0.0] * n
+    r24 = [0.0] * n
+    is_chop = [False] * n
+
+    for i in range(n):
+        c = cl[i]
+        bull[i] = c > e200[i] and c > e50[i]
+        bear[i] = c < e200[i] and c < e50[i]
+        if i >= 3:
+            r3[i] = math.log(c / max(cl[i - 3], 1e-9))
+        if i >= 24:
+            r24[i] = math.log(c / max(cl[i - 24], 1e-9))
+        dist_e50_atr = abs(c - e50[i]) / max(atr[i], c * 0.003)
+        rng24_pct = (hi24[i] - lo24[i]) / max(c, 1e-9)
+        er72 = 1.0
+        if i >= 72:
+            net_move = abs(c - cl[i - 72])
+            path = 0.0
+            for k in range(i - 71, i + 1):
+                path += abs(cl[k] - cl[k - 1])
+            er72 = net_move / max(path, 1e-9)
+        is_chop[i] = (dist_e50_atr < 0.85 and rng24_pct < 0.022) or (er72 < 0.12)
+
+    btc_s["bull"] = bull
+    btc_s["bear"] = bear
+    btc_s["r3"] = r3
+    btc_s["r24"] = r24
+    btc_s["is_chop"] = is_chop
+    return btc_s
 
 
-def eval_trend_variant(var_id, s, i, btc_s, b_idx):
-    """Оцінка трендової стратегії на закритій 1H свічці i (строго каузально)."""
+def eval_variant(var_id, s, i, btc_s, b_idx, sess, atr_cap=0.032, btc_chop_guard=False, allowed_sessions=None):
+    """Швидка строго каузальна оцінка сигналу на закритій 1H свічці i."""
+    if allowed_sessions is not None and sess not in allowed_sessions:
+        return None
+    if btc_chop_guard and btc_s["is_chop"][b_idx]:
+        return None
+
     c = s["close"][i]
-    o = s["open"][i]
-    h = s["high"][i]
-    l = s["low"][i]
     atr = max(s["atr14"][i], c * 0.004)
     atr_pct = atr / max(c, 1e-9)
-    if atr_pct > 0.036 or atr_pct < 0.0035:
+    if atr_pct > atr_cap or atr_pct < 0.0035:
         return None
 
-    e20, e50, e200 = s["ema20"][i], s["ema50"][i], s["ema200"][i]
-    rsi = s["rsi14"][i]
-    vz = s["volZ"][i]
-    rng = max(h - l, 1e-9)
-    body = abs(c - o)
-    body_r = body / rng
+    e50, e200 = s["ema50"][i], s["ema200"][i]
+    btc_bull = btc_s["bull"][b_idx]
+    btc_bear = btc_s["bear"][b_idx]
+    btc_r3 = btc_s["r3"][b_idx]
 
-    bc = btc_s["close"][b_idx]
-    btc_bull = bc > btc_s["ema200"][b_idx] and bc > btc_s["ema50"][b_idx]
-    btc_bear = bc < btc_s["ema200"][b_idx] and bc < btc_s["ema50"][b_idx]
-    btc_r3 = math.log(bc / max(btc_s["close"][max(0, b_idx - 3)], 1e-9))
-    btc_r24 = math.log(bc / max(btc_s["close"][max(0, b_idx - 24)], 1e-9))
-    alt_r24 = math.log(c / max(s["close"][max(0, i - 24)], 1e-9))
-    rs24 = alt_r24 - btc_r24
+    if var_id == "M2_VWAP":
+        park = s["park"][i]
+        if park > 1.65:
+            return None
+        z_vw = (c - s["vwap48"][i]) / max(s["vwap_sd48"][i], 1e-9)
+        if abs(z_vw) < 1.85:
+            return None
+        o, h, l = s["open"][i], s["high"][i], s["low"][i]
+        rng = max(h - l, 1e-9)
+        b_lo, b_hi = (o, c) if o < c else (c, o)
+        rsi = s["rsi14"][i]
+        sl_d = max(c * 0.0115, min(c * 0.026, atr * 1.50))
+        if c > e200 and z_vw <= -1.85 and rsi <= 36.0 and (b_lo - l) / rng >= 0.30 and not btc_bear:
+            entry = c * 0.9988
+            return {
+                "direction": "LONG", "entry": entry, "sl_price": entry - sl_d, "sl_dist": sl_d,
+                "sl_frac": sl_d / entry, "tp_price": entry + sl_d * 2.0, "trail_atr": 0.0,
+                "exit_mode": "FIXED", "max_hold": 60, "rank": -z_vw + (b_lo - l) / rng,
+            }
+        if c < e200 and z_vw >= 1.85 and rsi >= 64.0 and (h - b_hi) / rng >= 0.30 and not btc_bull:
+            entry = c * 1.0012
+            return {
+                "direction": "SHORT", "entry": entry, "sl_price": entry + sl_d, "sl_dist": sl_d,
+                "sl_frac": sl_d / entry, "tp_price": entry - sl_d * 2.0, "trail_atr": 0.0,
+                "exit_mode": "FIXED", "max_hold": 60, "rank": z_vw + (h - b_hi) / rng,
+            }
+        return None
 
-    def safe_sl(mult, cap_pct=0.038):
-        return max(c * 0.0115, min(c * cap_pct, atr * mult))
-
-    # Сімейство T1 (Donchian Breakout + вільний трейл)
-    t1_map = {
-        # id: (period, sl_atr, trail_atr, max_hold, vz_min, body_min, rs_align, adapt_r, adapt_atr, be_r)
-        "T1_BASE_72H_TR22":   (72,  2.0, 2.2, 168, 1.2, 0.45, False, 0.0, 2.2, 0.0),
-        "T1_48H_TR22":        (48,  2.0, 2.2, 168, 1.2, 0.45, False, 0.0, 2.2, 0.0),
-        "T1_96H_TR22":        (96,  2.0, 2.2, 192, 1.2, 0.45, False, 0.0, 2.2, 0.0),
-        "T1_120H_TR25":       (120, 2.1, 2.5, 240, 1.1, 0.45, False, 0.0, 2.5, 0.0),
-        "T1_72H_TR26_240H":   (72,  2.0, 2.6, 240, 1.2, 0.45, False, 0.0, 2.6, 0.0),
-        "T1_72H_TR30_TURTLE": (72,  2.2, 3.0, 240, 1.2, 0.45, False, 0.0, 3.0, 0.0),
-        "T1_72H_ADAPT_26_16": (72,  2.0, 2.6, 240, 1.2, 0.45, False, 3.0, 1.6, 0.0),
-        "T1_72H_BE15_TR24":   (72,  2.0, 2.4, 240, 1.2, 0.45, False, 0.0, 2.4, 1.5),
-        "T1_72H_NO_SLEEP":    (72,  2.0, 2.2, 168, 1.2, 0.45, False, 0.0, 2.2, 0.0),
-        "T1_72H_SNIPER":      (72,  2.0, 2.5, 240, 1.5, 0.50, True,  0.0, 2.5, 0.0),
+    t1_cfg = {
+        "T1_72H":    (72,  2.0, 2.2, 168, 0.032),
+        "T1_96H":    (96,  2.0, 2.2, 192, 0.032),
+        "T1_120H":   (120, 2.1, 2.4, 240, 0.034),
+        "T1_96H_R2": (96,  2.0, 2.2, 192, 0.038),
     }
-
-    if var_id in t1_map:
-        per, sl_m, tr_m, m_hold, vz_min, br_min, rs_req, ad_r, ad_atr, be_r = t1_map[var_id]
-        dh = s["don_hi"][per][i]
-        dl = s["don_lo"][per][i]
-        if c > dh and c > e50 > e200 and vz >= vz_min and body_r >= br_min and not btc_bear and btc_r3 > -0.012:
-            if (not rs_req) or rs24 >= 0.015:
-                return make_trend_sig("LONG", c * 0.9992, safe_sl(sl_m), tr_m, m_hold, vz + rs24 * 12, ad_r, ad_atr, be_r)
-        if c < dl and c < e50 < e200 and vz >= vz_min and body_r >= br_min and not btc_bull and btc_r3 < 0.012:
-            if (not rs_req) or rs24 <= -0.015:
-                return make_trend_sig("SHORT", c * 1.0008, safe_sl(sl_m), tr_m, m_hold, vz - rs24 * 12, ad_r, ad_atr, be_r)
+    if var_id not in t1_cfg:
         return None
 
-    # V1_SQUEEZE_TRAIL24: Пробій стиснення волатильності + вільний трейл 2.4 ATR (без фікс. стелі!)
-    if var_id == "V1_SQUEEZE_TRAIL24":
-        if s["squeeze_pct"][i - 1] <= 0.22 and vz >= 1.5 and body >= atr * 1.10 and body_r >= 0.52:
-            if c > o and c > e50 > e200 and not btc_bear and btc_r3 > -0.012:
-                return make_trend_sig("LONG", c * 0.9992, safe_sl(2.0), 2.4, 192, vz + body_r + max(0.0, rs24 * 8))
-            if c < o and c < e50 < e200 and not btc_bull and btc_r3 < 0.012:
-                return make_trend_sig("SHORT", c * 1.0008, safe_sl(2.0), 2.4, 192, vz + body_r + max(0.0, -rs24 * 8))
+    per, sl_m, tr_m, m_hold, sl_cap = t1_cfg[var_id]
+    dh = s["don_hi"][per][i]
+    dl = s["don_lo"][per][i]
+
+    is_up_brk = c > dh and c > e50 > e200
+    is_dn_brk = (not is_up_brk) and (c < dl and c < e50 < e200)
+    if not (is_up_brk or is_dn_brk):
         return None
 
-    # RS1_LEADERS_TRAIL24: Лідери / аутсайдери до BTC + вільний трейл 2.4 ATR
-    if var_id == "RS1_LEADERS_TRAIL24":
-        e20_d = (c - e20) / atr
-        if btc_bull and rs24 >= 0.035 and c > e20 > e50 > e200 and 0.0 <= e20_d <= 1.5 and c > o and body_r >= 0.45:
-            return make_trend_sig("LONG", c * 0.9992, safe_sl(2.0), 2.4, 192, rs24 * 20)
-        if btc_bear and rs24 <= -0.035 and c < e20 < e50 < e200 and -1.5 <= e20_d <= 0.0 and c < o and body_r >= 0.45:
-            return make_trend_sig("SHORT", c * 1.0008, safe_sl(2.0), 2.4, 192, -rs24 * 20)
+    vz = s["volZ"][i]
+    if vz < 1.2:
+        return None
+    o, h, l = s["open"][i], s["high"][i], s["low"][i]
+    body_r = abs(c - o) / max(h - l, 1e-9)
+    if body_r < 0.45:
         return None
 
-    # T2_PULLBACK_TRAIL24: Відкат по тренду EMA50/200 + вільний трейл 2.4 ATR
-    if var_id == "T2_PULLBACK_TRAIL24":
-        if e50 > e200 and c > e50 and not btc_bear and btc_r3 > -0.010:
-            pb = (s["low"][i - 1] <= s["ema20"][i - 1] * 1.002) or (l <= e20 * 1.002)
-            if pb and c > o and body_r >= 0.45 and c > s["high"][i - 1] and rsi <= 58.0:
-                return make_trend_sig("LONG", c * 0.9992, safe_sl(1.85), 2.4, 168, body_r + max(0.0, rs24 * 10))
-        if e50 < e200 and c < e50 and not btc_bull and btc_r3 < 0.010:
-            pb = (s["high"][i - 1] >= s["ema20"][i - 1] * 0.998) or (h >= e20 * 0.998)
-            if pb and c < o and body_r >= 0.45 and c < s["low"][i - 1] and rsi >= 42.0:
-                return make_trend_sig("SHORT", c * 1.0008, safe_sl(1.85), 2.4, 168, body_r + max(0.0, -rs24 * 10))
-        return None
+    rs24 = s["r24"][i] - btc_s["r24"][b_idx]
+    sl_d = max(c * 0.0115, min(c * sl_cap, atr * sl_m))
 
+    if is_up_brk and not btc_bear and btc_r3 > -0.012:
+        entry = c * 0.9992
+        return {
+            "direction": "LONG", "entry": entry, "sl_price": entry - sl_d, "sl_dist": sl_d,
+            "sl_frac": sl_d / entry, "tp_price": 0.0, "trail_atr": tr_m,
+            "exit_mode": "TRAIL", "max_hold": m_hold, "rank": vz + rs24 * 10.0,
+        }
+    if is_dn_brk and not btc_bull and btc_r3 < 0.012:
+        entry = c * 1.0008
+        return {
+            "direction": "SHORT", "entry": entry, "sl_price": entry + sl_d, "sl_dist": sl_d,
+            "sl_frac": sl_d / entry, "tp_price": 0.0, "trail_atr": tr_m,
+            "exit_mode": "TRAIL", "max_hold": m_hold, "rank": vz - rs24 * 10.0,
+        }
     return None
 
 
-VARIANTS = [
-    ("T1_BASE_72H_TR22",   "T1 База: 72H Donchian • трейл 2.2 ATR (168h)",         True),
-    ("T1_48H_TR22",        "T1 Швидший: 48H Donchian • трейл 2.2 ATR (168h)",      True),
-    ("T1_96H_TR22",        "T1 Повільніший: 96H Donchian • трейл 2.2 ATR (192h)",  True),
-    ("T1_120H_TR25",       "T1 Старший: 120H Donchian • трейл 2.5 ATR (240h)",     True),
-    ("T1_72H_TR26_240H",   "T1 Ширший трейл: 72H • трейл 2.6 ATR (240h)",          True),
-    ("T1_72H_TR30_TURTLE", "T1 Черепаха: 72H • SL 2.2 / трейл 3.0 ATR (240h)",     True),
-    ("T1_72H_ADAPT_26_16", "T1 2-швидкісний: 2.6 ATR → 1.6 ATR після +3R",         True),
-    ("T1_72H_BE15_TR24",   "T1 із БУ на +1.5R • трейл 2.4 ATR (240h)",             True),
-    ("T1_72H_NO_SLEEP",    "T1 24/7 (без нічної паузи) • 72H • трейл 2.2 ATR",     False),
-    ("T1_72H_SNIPER",      "T1 Снайпер: 72H + VolZ>=1.5 + RS24 • трейл 2.5 ATR",   True),
-    ("V1_SQUEEZE_TRAIL24", "V1 Стиснення волатильності + трейл 2.4 ATR",           True),
-    ("RS1_LEADERS_TRAIL24","RS1 Лідери/аутсайдери BTC + трейл 2.4 ATR",            True),
-    ("T2_PULLBACK_TRAIL24","T2 Відкат EMA50/200 + трейл 2.4 ATR",                  True),
-]
+def quarter_key(dt):
+    return f"{dt.year}-Q{(dt.month - 1) // 3 + 1}"
 
 
-def simulate_trend(
+def simulate_control(
     btc_s,
     coin_models,
     var_ids,
@@ -198,11 +270,16 @@ def simulate_trend(
     days=365,
     deposit=1000.0,
     risk_pct=1.75,
-    reinvest_share=0.25,
+    reinvest_mode="FIXED",
+    reinvest_share=0.0,
     dd_shield_at=0.0,
     dd_shield_mult=0.70,
     max_slots=4,
+    max_same=2,
     daily_cap=4,
+    atr_cap=0.032,
+    btc_chop_guard=False,
+    allowed_sessions=None,
     sleep_guard=True,
     maker_fee=0.0,
     taker_fee=0.0002,
@@ -223,28 +300,29 @@ def simulate_trend(
     daily_cnt = {}
     closed_trades = []
     monthly_r = {}
+    sess_r = {"ASIA": [0, 0.0], "LONDON": [0, 0.0], "NY_OPEN": [0, 0.0], "NY_PM": [0, 0.0]}
 
     start_bar = max(170, btc_s["n"] - days * 24)
     mid_ts = btc_s["ts"][start_bar + (btc_s["n"] - start_bar) // 2]
-    last_wk = iso_week_key(btc_s["ts"][start_bar])
-    wk_start_eq = deposit
+    dt0 = datetime.datetime.fromtimestamp(btc_s["ts"][start_bar] / 1000.0, tz=datetime.timezone.utc)
+    last_period = iso_week_key(btc_s["ts"][start_bar]) if reinvest_mode == "WEEKLY" else quarter_key(dt0)
+    per_start_eq = deposit
 
     for b_idx in range(start_bar, btc_s["n"]):
         now_ts = btc_s["ts"][b_idx]
         dt = datetime.datetime.fromtimestamp(now_ts / 1000.0, tz=datetime.timezone.utc)
         day_k = dt.strftime("%Y-%m-%d")
         mon_k = dt.strftime("%Y-%m")
-        wk = iso_week_key(now_ts)
 
-        if wk != last_wk:
-            if reinvest_share > 0.0:
-                if equity > wk_start_eq:
-                    base_dep += (equity - wk_start_eq) * reinvest_share
+        if reinvest_mode != "FIXED" and reinvest_share > 0.0:
+            cur_per = iso_week_key(now_ts) if reinvest_mode == "WEEKLY" else quarter_key(dt)
+            if cur_per != last_period:
+                if equity > per_start_eq:
+                    base_dep += (equity - per_start_eq) * reinvest_share
                 else:
-                    # М'яка корекція бази в просадці (без пастки подвійного стискання)
-                    base_dep = min(base_dep, max(equity, base_dep * 0.92))
-            wk_start_eq = equity
-            last_wk = wk
+                    base_dep = min(base_dep, max(equity, base_dep * 0.90))
+                per_start_eq = equity
+                last_period = cur_per
 
         is_fund_h = (dt.hour % 8) == 0
 
@@ -280,34 +358,28 @@ def simulate_trend(
 
             if hit_sl:
                 exit_px = pos["active_sl"]
-                reason = "Трейл" if pos["trailed"] else ("БУ" if pos["be_hit"] else "SL")
-                is_taker = not (pos["be_hit"] or pos["trailed"])
-            elif now_ts - pos["filled_ts"] >= pos["max_hold"] * 3_600_000:
-                exit_px = cl
-                reason = f"Timeout {pos['max_hold']}h"
-                is_taker = True
+                reason = "Трейл" if pos["trailed"] else "SL"
+                is_taker = not pos["trailed"]
+            elif pos["exit_mode"] == "FIXED":
+                hit_tp = (hi >= pos["tp"]) if is_l else (lo <= pos["tp"])
+                if hit_tp:
+                    exit_px = pos["tp"]; reason = "TP"; is_taker = False
+                elif now_ts - pos["filled_ts"] >= pos["max_hold"] * 3_600_000:
+                    exit_px = cl; reason = "Timeout"; is_taker = True
             else:
-                fav_r = ((hi - pos["entry"]) / pos["sl_dist"]) if is_l else ((pos["entry"] - lo) / pos["sl_dist"])
-                if fav_r > pos["max_fav_r"]:
-                    pos["max_fav_r"] = fav_r
-
-                if pos["be_at_r"] > 0.0 and not pos["be_hit"] and pos["max_fav_r"] >= pos["be_at_r"]:
-                    be_px = pos["entry"] * (1.0006 if is_l else 0.9994)
-                    if (is_l and be_px > pos["active_sl"]) or ((not is_l) and be_px < pos["active_sl"]):
-                        pos["active_sl"] = be_px
-                        pos["be_hit"] = True
-
-                tr_mult = pos["trail_atr"]
-                if pos["adapt_after_r"] > 0.0 and pos["max_fav_r"] >= pos["adapt_after_r"]:
-                    tr_mult = pos["adapt_atr"]
-
-                tr_lvl = (cl - atr_c * tr_mult) if is_l else (cl + atr_c * tr_mult)
-                if is_l and tr_lvl > pos["active_sl"] and tr_lvl < cl:
-                    pos["active_sl"] = tr_lvl
-                    pos["trailed"] = True
-                elif (not is_l) and tr_lvl < pos["active_sl"] and tr_lvl > cl:
-                    pos["active_sl"] = tr_lvl
-                    pos["trailed"] = True
+                if now_ts - pos["filled_ts"] >= pos["max_hold"] * 3_600_000:
+                    exit_px = cl; reason = f"Timeout {pos['max_hold']}h"; is_taker = True
+                else:
+                    fav_r = ((hi - pos["entry"]) / pos["sl_dist"]) if is_l else ((pos["entry"] - lo) / pos["sl_dist"])
+                    if fav_r > pos["max_fav_r"]:
+                        pos["max_fav_r"] = fav_r
+                    tr_lvl = (cl - atr_c * pos["trail_atr"]) if is_l else (cl + atr_c * pos["trail_atr"])
+                    if is_l and tr_lvl > pos["active_sl"] and tr_lvl < cl:
+                        pos["active_sl"] = tr_lvl
+                        pos["trailed"] = True
+                    elif (not is_l) and tr_lvl < pos["active_sl"] and tr_lvl > cl:
+                        pos["active_sl"] = tr_lvl
+                        pos["trailed"] = True
 
             if exit_px > 0.0:
                 gross_r = ((exit_px - pos["entry"]) / pos["sl_dist"]) if is_l else ((pos["entry"] - exit_px) / pos["sl_dist"])
@@ -323,6 +395,10 @@ def simulate_trend(
                 tot_cost_r += (fee_r + slip_r)
                 tot_fund_r += pos["fund_r"]
                 monthly_r[mon_k] = monthly_r.get(mon_k, 0.0) + net_r
+                sr = sess_r.get(pos["entry_sess"])
+                if sr is not None:
+                    sr[0] += 1
+                    sr[1] += net_r
 
                 if equity > peak_eq:
                     peak_eq = equity
@@ -335,6 +411,7 @@ def simulate_trend(
                     "half": "H1" if now_ts < mid_ts else "H2",
                     "symbol": sym,
                     "strategy": pos["var_id"],
+                    "session": pos["entry_sess"],
                     "direction": pos["direction"],
                     "entry": round(pos["entry"], 6),
                     "exit": round(exit_px, 6),
@@ -351,49 +428,54 @@ def simulate_trend(
         is_sleep = sleep_guard and (dt.hour >= 22 or dt.hour < 6)
         if (not is_sleep) and len(open_pos) < max_slots and daily_cnt.get(day_k, 0) < daily_cap:
             if not is_macro_blackout(now_ts):
-                cands = []
-                for cm in coin_models:
-                    sym = cm["symbol"]
-                    if is_excluded_tradfi(sym) or sym in open_pos or cooldown.get(sym, 0) > now_ts:
-                        continue
-                    ci = cm["s"]["ts_to_idx"].get(now_ts)
-                    if ci is None or ci < 170:
-                        continue
-                    for vid in var_ids:
-                        sig = eval_trend_variant(vid, cm["s"], ci, btc_s, b_idx)
-                        if sig:
-                            cands.append((cm, vid, sig))
-                            break
-                cands.sort(key=lambda x: x[2]["rank"], reverse=True)
-                l_cnt = sum(1 for p in open_pos.values() if p["direction"] == "LONG")
-                s_cnt = sum(1 for p in open_pos.values() if p["direction"] == "SHORT")
-                max_same = max(2, math.ceil(max_slots * 0.6))
+                sess = detect_session(now_ts)
+                if allowed_sessions is None or sess in allowed_sessions:
+                    cands = []
+                    for cm in coin_models:
+                        sym = cm["symbol"]
+                        if is_excluded_tradfi(sym) or sym in open_pos or cooldown.get(sym, 0) > now_ts:
+                            continue
+                        ci = cm["s"]["ts_to_idx"].get(now_ts)
+                        if ci is None or ci < 170:
+                            continue
+                        for vid in var_ids:
+                            sig = eval_variant(
+                                vid, cm["s"], ci, btc_s, b_idx, sess,
+                                atr_cap=atr_cap, btc_chop_guard=btc_chop_guard,
+                                allowed_sessions=allowed_sessions,
+                            )
+                            if sig:
+                                cands.append((cm, vid, sig))
+                                break
 
-                cur_dd = (peak_eq - equity) / peak_eq if peak_eq > 0 else 0.0
-                sh_mult = dd_shield_mult if (dd_shield_at > 0.0 and cur_dd >= dd_shield_at) else 1.0
+                    if cands:
+                        cands.sort(key=lambda x: x[2]["rank"], reverse=True)
+                        l_cnt = sum(1 for p in open_pos.values() if p["direction"] == "LONG")
+                        s_cnt = sum(1 for p in open_pos.values() if p["direction"] == "SHORT")
+                        cur_dd = (peak_eq - equity) / peak_eq if peak_eq > 0 else 0.0
+                        sh_mult = dd_shield_mult if (dd_shield_at > 0.0 and cur_dd >= dd_shield_at) else 1.0
 
-                for cm, vid, sig in cands:
-                    if len(open_pos) >= max_slots or daily_cnt.get(day_k, 0) >= daily_cap:
-                        break
-                    d = sig["direction"]
-                    if d == "LONG" and l_cnt >= max_same:
-                        continue
-                    if d == "SHORT" and s_cnt >= max_same:
-                        continue
-                    open_pos[cm["symbol"]] = {
-                        "cm": cm, "var_id": vid, "direction": d,
-                        "entry": sig["entry"], "active_sl": sig["sl_price"],
-                        "sl_dist": sig["sl_dist"], "sl_frac": sig["sl_frac"],
-                        "trail_atr": sig["trail_atr"], "adapt_after_r": sig["adapt_after_r"],
-                        "adapt_atr": sig["adapt_atr"], "be_at_r": sig["be_at_r"],
-                        "max_hold": sig["max_hold"],
-                        "risk_usd": base_dep * (risk_pct / 100.0) * sh_mult,
-                        "filled": False, "filled_ts": 0, "be_hit": False,
-                        "trailed": False, "max_fav_r": 0.0, "fund_r": 0.0,
-                    }
-                    daily_cnt[day_k] = daily_cnt.get(day_k, 0) + 1
-                    if d == "LONG": l_cnt += 1
-                    else: s_cnt += 1
+                        for cm, vid, sig in cands:
+                            if len(open_pos) >= max_slots or daily_cnt.get(day_k, 0) >= daily_cap:
+                                break
+                            d = sig["direction"]
+                            if d == "LONG" and l_cnt >= max_same:
+                                continue
+                            if d == "SHORT" and s_cnt >= max_same:
+                                continue
+                            open_pos[cm["symbol"]] = {
+                                "cm": cm, "var_id": vid, "direction": d, "entry_sess": sess,
+                                "entry": sig["entry"], "active_sl": sig["sl_price"],
+                                "sl_dist": sig["sl_dist"], "sl_frac": sig["sl_frac"],
+                                "tp": sig["tp_price"], "trail_atr": sig["trail_atr"],
+                                "exit_mode": sig["exit_mode"], "max_hold": sig["max_hold"],
+                                "risk_usd": base_dep * (risk_pct / 100.0) * sh_mult,
+                                "filled": False, "filled_ts": 0, "trailed": False,
+                                "max_fav_r": 0.0, "fund_r": 0.0,
+                            }
+                            daily_cnt[day_k] = daily_cnt.get(day_k, 0) + 1
+                            if d == "LONG": l_cnt += 1
+                            else: s_cnt += 1
 
     n = len(closed_trades)
     w_list = [t["net_r"] for t in closed_trades if t["net_r"] > 0]
@@ -412,6 +494,11 @@ def simulate_trend(
     calmar = (roi_pct / max_dd_pct) if max_dd_pct > 0.1 else 0.0
     green_m = sum(1 for v in monthly_r.values() if v > 0)
 
+    sorted_r = sorted((t["net_r"] for t in closed_trades), reverse=True)
+    top1_r = sorted_r[0] if len(sorted_r) >= 1 else 0.0
+    no_top1_r = cum_r - top1_r
+    no_top3_r = cum_r - sum(sorted_r[:3])
+
     out = {
         "id": "+".join(var_ids),
         "назва": label,
@@ -422,6 +509,9 @@ def simulate_trend(
         "real_rr": round(real_rr, 2),
         "profit_factor": round(pf, 2),
         "net_r": round(cum_r, 1),
+        "без_топ1_r": round(no_top1_r, 1),
+        "без_топ3_r": round(no_top3_r, 1),
+        "макс_угода_r": round(top1_r, 1),
         "h1_r": round(h1_r, 1),
         "h2_r": round(h2_r, 1),
         "long_r": round(l_r, 1),
@@ -435,77 +525,80 @@ def simulate_trend(
         "roi_dd": round(calmar, 2),
         "стабільна_h1_h2": (h1_r > 0.0 and h2_r > 0.0 and n >= 40),
         "місяці": {k: round(v, 2) for k, v in sorted(monthly_r.items())},
+        "сесії": {k: {"угод": v[0], "net_r": round(v[1], 1)} for k, v in sess_r.items()},
     }
     if return_trades:
         out["trades"] = closed_trades
     return out
 
 
+CONTROL_VARIANTS = [
+    ("C01_72H_STRICT",   ["T1_72H"],             "T1 72H • Суворий (max_same=2, ATR<=3.2%)",               2, 0.032, False, None),
+    ("C02_96H_STRICT",   ["T1_96H"],             "T1 96H • Суворий (max_same=2, ATR<=3.2%)",               2, 0.032, False, None),
+    ("C03_120H_STRICT",  ["T1_120H"],            "T1 120H • Суворий (max_same=2, трейл 2.4 ATR)",          2, 0.032, False, None),
+    ("C04_72H_CHOP",     ["T1_72H"],             "T1 72H + Фільтр боковику BTC (max_same=2)",              2, 0.032, True,  None),
+    ("C05_96H_CHOP",     ["T1_96H"],             "T1 96H + Фільтр боковику BTC (max_same=2)",              2, 0.032, True,  None),
+    ("C06_72H_NOLON",    ["T1_72H"],             "T1 72H • Без LONDON (max_same=2)",                       2, 0.032, False, {"ASIA", "NY_OPEN", "NY_PM"}),
+    ("C07_96H_NOLON",    ["T1_96H"],             "T1 96H • Без LONDON (max_same=2)",                       2, 0.032, False, {"ASIA", "NY_OPEN", "NY_PM"}),
+    ("C08_72H_ASIANY",   ["T1_72H"],             "T1 72H • Лише ASIA + NY_PM (max_same=2)",                2, 0.032, False, {"ASIA", "NY_PM"}),
+    ("C09_96H_ASIANY",   ["T1_96H"],             "T1 96H • Лише ASIA + NY_PM (max_same=2)",                2, 0.032, False, {"ASIA", "NY_PM"}),
+    ("C10_72H_M2",       ["T1_72H", "M2_VWAP"],  "Портфель T1 72H + M2 VWAP (max_same=2)",                 2, 0.032, False, None),
+    ("C11_96H_M2",       ["T1_96H", "M2_VWAP"],  "Портфель T1 96H + M2 VWAP (max_same=2)",                 2, 0.032, False, None),
+    ("C12_96H_R2_OLD",   ["T1_96H_R2"],          "Контроль Раунд 2: T1 96H (max_same=3, ATR<=3.6%)",       3, 0.036, False, None),
+]
+
+
 def run_trend_lab(btc_s, coin_models, days=365, deposit=1000.0, risk_pct=1.75):
+    if "is_chop" not in btc_s:
+        precompute_btc_chop(btc_s)
     for cm in coin_models:
         if "don_hi" not in cm["s"]:
             precompute_trend_extra(cm["s"])
 
-    # Частина 1: 13 трендових варіантів за однакових умов (1.75% ризик, 25% реінв., 4 слоти)
     strat_rows = []
-    for vid, lbl, use_sleep in VARIANTS:
-        r = simulate_trend(
-            btc_s, coin_models, [vid], lbl,
-            days=days, deposit=deposit, risk_pct=risk_pct, reinvest_share=0.25,
-            max_slots=4, daily_cap=4, sleep_guard=use_sleep,
+    cfg_by_key = {}
+    for key, vids, lbl, m_same, a_cap, b_chop, allow_s in CONTROL_VARIANTS:
+        res = simulate_control(
+            btc_s, coin_models, vids, lbl,
+            days=days, deposit=deposit, risk_pct=risk_pct,
+            reinvest_mode="FIXED", reinvest_share=0.0,
+            max_slots=4, max_same=m_same, daily_cap=4,
+            atr_cap=a_cap, btc_chop_guard=b_chop, allowed_sessions=allow_s,
+            sleep_guard=True,
         )
-        strat_rows.append(r)
+        res["key"] = key
+        strat_rows.append(res)
+        cfg_by_key[key] = (vids, m_same, a_cap, b_chop, allow_s)
 
-    # Перевірка мульти-портфеля з найкращих НЕ-T1 трендових + найкращого T1
-    t1_cands = [r for r in strat_rows if r["id"].startswith("T1_") and r["стабільна_h1_h2"]]
-    best_t1 = max(t1_cands, key=lambda x: x["net_r"]) if t1_cands else max(strat_rows, key=lambda x: x["net_r"])
-    other_good = [
-        r for r in strat_rows
-        if (not r["id"].startswith("T1_")) and r["стабільна_h1_h2"] and r["profit_factor"] >= 1.08
-    ]
-    other_good.sort(key=lambda x: x["net_r"], reverse=True)
-    if other_good:
-        combo_ids = [best_t1["id"]] + [x["id"] for x in other_good[:2]]
-        combo_lbl = "🏆 МУЛЬТИ-ПОРТФЕЛЬ (" + " + ".join(x.split("_")[0] for x in combo_ids) + ")"
-        combo_res = simulate_trend(
-            btc_s, coin_models, combo_ids, combo_lbl,
-            days=days, deposit=deposit, risk_pct=risk_pct, reinvest_share=0.25,
-            max_slots=5, daily_cap=5, sleep_guard=(best_t1["id"] != "T1_72H_NO_SLEEP"),
-        )
-        strat_rows.append(combo_res)
+    strat_rows.sort(key=lambda x: (x["стабільна_h1_h2"], x["roi_dd"], x["net_r"]), reverse=True)
+    winner = strat_rows[0]
+    w_vids, w_msame, w_acap, w_bchop, w_asess = cfg_by_key[winner["key"]]
 
-    strat_rows.sort(key=lambda x: x["net_r"], reverse=True)
-
-    # Визначаємо #1 переможця (пріоритет стабільним H1+H2 з найвищим Net R)
-    stable = [r for r in strat_rows if r["стабільна_h1_h2"]]
-    winner = stable[0] if stable else strat_rows[0]
-    win_ids = winner["id"].split("+")
-    win_sleep = "T1_72H_NO_SLEEP" not in win_ids
-
-    # Частина 2: Матриця 10 налаштувань ризику, реінвесту, слотів та DD-щита на #1 переможці
-    # (label, risk_pct, reinvest_share, dd_at, dd_mult, max_slots, daily_cap)
     risk_presets = [
-        ("1. Спокійний (1.0% • 50% реінв. • 4 слоти)",                1.00, 0.50, 0.00, 1.00, 4, 4),
-        ("2. Комфортний (1.25% • 50% реінв. • DD-щит 0.7x@20%)",      1.25, 0.50, 0.20, 0.70, 4, 4),
-        ("3. Базовий (1.75% • Фіксований 0% • 4 слоти)",              1.75, 0.00, 0.00, 1.00, 4, 4),
-        ("4. Турнір-стандарт (1.75% • 25% реінв. • 4 слоти)",         1.75, 0.25, 0.00, 1.00, 4, 4),
-        ("5. Оптимум Баланс (1.75% • 50% реінв. • DD-щит 0.7x@22%)",  1.75, 0.50, 0.22, 0.70, 4, 4),
-        ("6. Оптимум Ріст (1.75% • 75% реінв. • DD-щит 0.7x@22%)",    1.75, 0.75, 0.22, 0.70, 4, 4),
-        ("7. Турбо Half-Kelly (2.0% • 100% реінв. • DD-щит 0.7x@25%)",2.00, 1.00, 0.25, 0.70, 4, 4),
-        ("8. Форсаж (2.5% • 100% реінв. • DD-щит 0.7x@25%)",          2.50, 1.00, 0.25, 0.70, 4, 4),
-        ("9. Портфель 6 слотів (1.5% • 75% реінв. • DD-щит 0.7x@22%)",1.50, 0.75, 0.22, 0.70, 6, 6),
-        ("10. Портфель 6 слотів (1.75% • 100% реінв. • DD-щит@25%)",  1.75, 1.00, 0.25, 0.70, 6, 6),
+        ("1. Спокійний Фікс (1.0% • 4 слоти • max_same=2)",                 1.00, "FIXED",     0.00, 0.00, 1.00, 4, 2, 4),
+        ("2. Комфортний Фікс (1.25% • 4 слоти • max_same=2)",               1.25, "FIXED",     0.00, 0.00, 1.00, 4, 2, 4),
+        ("3. Оптимальний Фікс (1.50% • 4 слоти • max_same=2)",              1.50, "FIXED",     0.00, 0.00, 1.00, 4, 2, 4),
+        ("4. Динамічний Фікс (1.75% • 4 слоти • max_same=2)",               1.75, "FIXED",     0.00, 0.00, 1.00, 4, 2, 4),
+        ("5. Фікс 2.0% + DD-щит (2.0% • 4 слоти • 0.7x@22%)",               2.00, "FIXED",     0.00, 0.22, 0.70, 4, 2, 4),
+        ("6. Квартальний реінвест 25% (1.50% • 4 слоти • max_same=2)",      1.50, "QUARTERLY", 0.25, 0.00, 1.00, 4, 2, 4),
+        ("7. Квартальний реінвест 50% (1.75% • 4 слоти • 0.7x@22%)",        1.75, "QUARTERLY", 0.50, 0.22, 0.70, 4, 2, 4),
+        ("8. Тижневий реінвест 25% (1.75% • 4 слоти • 0.7x@22%)",           1.75, "WEEKLY",    0.25, 0.22, 0.70, 4, 2, 4),
+        ("9. Широкий пул 6 слотів Фікс (1.50% • max_same=2 • 6/день)",      1.50, "FIXED",     0.00, 0.00, 1.00, 6, 2, 6),
+        ("10. Широкий пул 6 слотів Квартал 50% (1.50% • max_same=3)",       1.50, "QUARTERLY", 0.50, 0.22, 0.70, 6, 3, 6),
     ]
 
     risk_rows = []
     best_trades = []
-    for idx_p, (p_lbl, r_p, r_sh, d_at, d_ml, m_sl, d_cp) in enumerate(risk_presets):
-        need_tr = (idx_p == 4)  # зберегти угоди для Оптимум Баланс (1.75% / 50% / DD-щит)
-        res = simulate_trend(
-            btc_s, coin_models, win_ids, p_lbl,
-            days=days, deposit=deposit, risk_pct=r_p, reinvest_share=r_sh,
-            dd_shield_at=d_at, dd_shield_mult=d_ml, max_slots=m_sl, daily_cap=d_cp,
-            sleep_guard=win_sleep, return_trades=need_tr,
+    for idx_p, (p_lbl, rp, r_m, r_s, da, dm, msl, msm, dcp) in enumerate(risk_presets):
+        need_tr = (idx_p == 2)
+        res = simulate_control(
+            btc_s, coin_models, w_vids, p_lbl,
+            days=days, deposit=deposit, risk_pct=rp,
+            reinvest_mode=r_m, reinvest_share=r_s,
+            dd_shield_at=da, dd_shield_mult=dm,
+            max_slots=msl, max_same=msm, daily_cap=dcp,
+            atr_cap=w_acap, btc_chop_guard=w_bchop, allowed_sessions=w_asess,
+            sleep_guard=True, return_trades=need_tr,
         )
         if need_tr:
             best_trades = res.pop("trades", [])
@@ -516,22 +609,23 @@ def run_trend_lab(btc_s, coin_models, days=365, deposit=1000.0, risk_pct=1.75):
 
 def format_trend_lab_md(strat_rows, risk_rows, winner, meta):
     lines = [
-        f"# Раунд 2 — Трендова лабораторія та оптимізація прибутку ({meta['біржа']}, {meta['днів']} днів)",
+        f"# Раунд 3 — Контрольний тест на {meta['активних_монет']} реальних монетах ({meta['біржа']}, {meta['днів']} днів)",
         "",
-        f"- **Активних монет:** `{meta['активних_монет']}` | **Усього реальних 1H свічок:** `{meta['усього_свічок']:,}`",
-        "- **Умови:** 100% реальні біржові свічки + `8h` фандинг, MEXC `0% Maker / 0.02% Taker`, прослизання `0.02% / 0.05%`, перевірка стійкості **`H1` vs `H2`**.",
+        f"- **Активних монет із реальними свічками:** `{meta['активних_монет']} / {meta['запитано_монет']}` | **Усього 1H свічок:** `{meta['усього_свічок']:,}`",
+        f"- **Джерела котирувань:** `{meta.get('джерела', {})}`",
+        "- **Умови:** MEXC `0% Maker / 0.02% Taker`, прослизання `0.02% / 0.05%`, реальний `8h` фандинг, нічний сон `00:00–08:00 EET`, фіксований ризик `1.75%` у Таблиці 1 для чистого порівняння.",
         "",
-        "## 1. Порівняння 13 трендових стратегій і параметрів (ризик `1.75%`, `25%` реінвест, `4` слоти)",
+        "## 1. Порівняння 12 контрольних варіантів на 250 монетах (фіксований ризик `1.75%`, `4` слоти)",
         "",
-        "| Стратегія / Параметри | Угод | WR% | Реал. R:R | PF | Net R | H1 / H2 | LONG / SHORT | Міс.+ | Фінал $ | ROI % | Макс. DD |",
-        "| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |",
+        "| Варіант стратегії | Угод | WR% | Реал. R:R | PF | Net R | Без ТОП-1 / ТОП-3 | H1 / H2 | LONG / SHORT | Міс.+ | Фінал $ | Макс. DD | ROI/DD |",
+        "| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |",
     ]
     for r in strat_rows:
         st = "✅" if r["стабільна_h1_h2"] else "⚠️"
         lines.append(
             f"| **{r['назва']}** | {r['угод']} | {r['winrate_pct']:.1f}% | `1:{r['real_rr']:.2f}` | **{r['profit_factor']:.2f}** | "
-            f"`{r['net_r']:+.1f}R` | {st} `{r['h1_r']:+.1f} / {r['h2_r']:+.1f}` | `{r['long_r']:+.1f} / {r['short_r']:+.1f}` | "
-            f"{r['зелених_міс']} | **${r['фінал_usd']:,.2f}** | `{r['roi_pct']:+.1f}%` | `{r['макс_dd_pct']:.1f}%` |"
+            f"`{r['net_r']:+.1f}R` | `{r['без_топ1_r']:+.1f} / {r['без_топ3_r']:+.1f}` | {st} `{r['h1_r']:+.1f} / {r['h2_r']:+.1f}` | "
+            f"`{r['long_r']:+.1f} / {r['short_r']:+.1f}` | {r['зелених_міс']} | **${r['фінал_usd']:,.2f}** | `{r['макс_dd_pct']:.1f}%` | **{r['roi_dd']:.2f}** |"
         )
 
     lines += [
@@ -547,10 +641,19 @@ def format_trend_lab_md(strat_rows, risk_rows, winner, meta):
             f"`{r['roi_pct']:+.1f}%` | `{r['макс_dd_pct']:.1f}%` | **{r['roi_dd']:.2f}** |"
         )
 
-    if winner.get("місяці"):
+    if winner.get("сесії"):
         lines += [
             "",
-            f"## 3. Помісячний Net R переможця (`{winner['id']}`)",
+            f"## 3. Сесії та помісячний результат переможця (`{winner['key']}`, макс. угода `{winner['макс_угода_r']:+.1f}R`)",
+            "",
+            "| Сесія | Угод | Net R |",
+            "| :--- | :---: | :---: |",
+        ]
+        for sk, sv in winner["сесії"].items():
+            lines.append(f"| `{sk}` | {sv['угод']} | `{sv['net_r']:+.1f}R` |")
+
+    if winner.get("місяці"):
+        lines += [
             "",
             "| Місяць | Net R |",
             "| :--- | :---: |",
@@ -563,9 +666,9 @@ def format_trend_lab_md(strat_rows, risk_rows, winner, meta):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Раунд 2: Трендова лабораторія та оптимізація ризику (UA)")
+    parser = argparse.ArgumentParser(description="Раунд 3: Контрольний тест на 250 реальних монетах (UA)")
     parser.add_argument("--days", type=int, default=365)
-    parser.add_argument("--limit", type=int, default=100)
+    parser.add_argument("--limit", type=int, default=250)
     parser.add_argument("--exchange", type=str, default="MEXC")
     parser.add_argument("--deposit", type=float, default=1000.0)
     parser.add_argument("--risk", type=float, default=1.75)
@@ -576,7 +679,8 @@ def main():
 
     init_db(args.db)
     coins_cfg = load_coins_config()
-    coins = coins_cfg["усі_100"][: max(1, min(100, args.limit))]
+    lim = max(1, min(300, args.limit))
+    coins = load_active_universe(limit=lim)
 
     def get_ds(sym):
         if args.no_fetch:
@@ -599,6 +703,7 @@ def main():
 
     btc_s = precompute_series(btc_ds["bars"], btc_ds.get("funding", []))
     coin_models = []
+    sources = {btc_ds["source"]: 1}
     total_bars = btc_s["n"]
     for sym in coins:
         ds = get_ds(sym)
@@ -606,11 +711,20 @@ def main():
             continue
         ser = precompute_series(ds["bars"], ds.get("funding", []))
         coin_models.append({"symbol": sym, "source": ds["source"], "s": ser})
+        sources[ds["source"]] = sources.get(ds["source"], 0) + 1
         total_bars += ser["n"]
 
+    if not coin_models:
+        print("ПОМИЛКА: не знайдено альткоїн-пар із реальними свічками у базі.")
+        sys.exit(1)
+
     meta = {
-        "біржа": args.exchange, "днів": args.days,
-        "активних_монет": len(coin_models), "усього_свічок": total_bars,
+        "біржа": args.exchange,
+        "днів": args.days,
+        "запитано_монет": len(coins),
+        "активних_монет": len(coin_models),
+        "усього_свічок": total_bars,
+        "джерела": sources,
     }
     strat_rows, risk_rows, winner, best_trades = run_trend_lab(
         btc_s, coin_models, days=args.days, deposit=args.deposit, risk_pct=args.risk
@@ -626,7 +740,7 @@ def main():
             f, ensure_ascii=False, indent=2,
         )
     if best_trades:
-        cols = ["time_utc", "half", "symbol", "strategy", "direction", "entry", "exit", "reason", "max_fav_r", "net_r", "net_usd", "equity_after"]
+        cols = ["time_utc", "half", "symbol", "strategy", "session", "direction", "entry", "exit", "reason", "max_fav_r", "net_r", "net_usd", "equity_after"]
         with open(os.path.join(args.out, "best_trades_real.csv"), "w", newline="", encoding="utf-8-sig") as f:
             w = csv.DictWriter(f, fieldnames=cols)
             w.writeheader()

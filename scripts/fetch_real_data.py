@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """
-Завантажувач реальних історичних даних (свічки 1H + 8h фандинг) для 100 монет.
+Завантажувач реальних історичних даних (свічки 1H + 8h фандинг) для 100–250 монет.
 Мова інтерфейсу та логів: виключно українська (UA).
 Сторонні бібліотеки не потрібні — працює на стандартній бібліотеці Python 3.10+.
 
 Джерела даних із автоматичним резервуванням (працює і на ПК в Україні, і на серверах GitHub Actions):
-  1. MEXC Futures API (contract.mexc.com) — основне джерело
+  1. MEXC Futures API (contract.mexc.com) — основне джерело + автопідбір ТОП-250 ліквідних пар
   2. Gate.io Futures API (api.gateio.ws) — резерв без геоблокування США/ЄС
   3. OKX Perpetual API (www.okx.com) — глобальний резерв
   4. Binance Futures API (fapi.binance.com) — резерв для України/ЄС
@@ -27,16 +27,48 @@ import urllib.parse
 import urllib.request
 
 ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-CONFIG_COINS = os.path.join(ROOT_DIR, "config", "coins_100.json")
+CONFIG_COINS_100 = os.path.join(ROOT_DIR, "config", "coins_100.json")
+CONFIG_COINS_250 = os.path.join(ROOT_DIR, "config", "coins_250.json")
 CACHE_DIR = os.path.join(ROOT_DIR, "data_cache")
 DEFAULT_DB_PATH = os.path.join(CACHE_DIR, "real_candles_ua.db")
+UNIVERSE_CACHE_PATH = os.path.join(CACHE_DIR, "universe_active.json")
 
 DB_LOCK = threading.Lock()
 
+EXCLUDED_DISCOVERY = {
+    "BTCUSDT", "PAXGUSDT", "XAUTUSDT", "USDCUSDT", "FDUSDUSDT", "TUSDUSDT", "USDPUSDT",
+    "DAIUSDT", "EURUSDT", "GBPUSDT", "AUDUSDT", "JPYUSDT", "XAGUSDT", "USTCUSDT",
+    "SPXUSDT", "NDXUSDT", "USOILUSDT", "BTCSTUSDT", "BTCDOMUSDT", "DEFIUSDT",
+    "NVIDIAUSDT", "NVDAUSDT", "TSLAUSDT", "AAPLUSDT", "MSFTUSDT", "AMZNUSDT",
+    "METAUSDT", "GOOGLUSDT", "GOOGUSDT", "COINUSDT", "MSTRUSDT", "NFLXUSDT",
+    "AMDUSDT", "PLTRUSDT", "QQQUSDT", "SPYUSDT", "INTCUSDT", "HOODUSDT",
+    "KORUUSDT", "SOXLUSDT", "SOXSUSDT", "TQQQUSDT", "SQQQUSDT", "UVXYUSDT",
+    "ANTHROPICUSDT", "OPENAIUSDT", "SPACEXUSDT", "STRIPEUSDT", "CRCLUSDT", "FIGMAUSDT",
+}
+
+
+def is_excluded_discovery(symbol: str) -> bool:
+    s = symbol.upper().replace("_", "")
+    return (
+        s in EXCLUDED_DISCOVERY
+        or s.endswith("STOCKUSDT")
+        or s.endswith("ETFUSDT")
+        or s.startswith(("XAU", "XAG", "USD", "EUR", "GBP", "JPY"))
+        or not s.endswith("USDT")
+        or len(s) < 5
+    )
+
 
 def load_coins_config():
-    with open(CONFIG_COINS, "r", encoding="utf-8") as f:
-        return json.load(f)
+    with open(CONFIG_COINS_100, "r", encoding="utf-8") as f:
+        c100 = json.load(f)
+    if os.path.exists(CONFIG_COINS_250):
+        with open(CONFIG_COINS_250, "r", encoding="utf-8") as f:
+            c250 = json.load(f)
+        c100["усі_250"] = c250.get("усі_250", c100["усі_100"])
+    else:
+        c100["усі_250"] = c100["усі_100"]
+    return c100
 
 
 def init_db(db_path: str = DEFAULT_DB_PATH):
@@ -85,25 +117,25 @@ def put_cached(cache_key: str, source: str, data: dict, db_path: str = DEFAULT_D
         conn.close()
 
 
-def http_get_json(url: str, timeout: float = 12.0):
+def http_get_json(url: str, timeout: float = 10.0, retries: int = 3):
     req = urllib.request.Request(
         url,
         headers={
-            "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) MexcAiRealDataUA/1.0",
+            "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) MexcAiRealDataUA/2.0",
             "Accept": "application/json",
         },
     )
-    for attempt in range(3):
+    for attempt in range(retries):
         try:
             with urllib.request.urlopen(req, timeout=timeout) as resp:
                 return json.loads(resp.read().decode("utf-8"))
         except urllib.error.HTTPError as e:
             if e.code in (429, 418, 502, 503, 504):
-                time.sleep(0.55 * (attempt + 1))
+                time.sleep(0.45 * (attempt + 1))
                 continue
             return None
         except Exception:
-            time.sleep(0.35 * (attempt + 1))
+            time.sleep(0.25 * (attempt + 1))
     return None
 
 
@@ -122,8 +154,91 @@ def to_okx_swap_id(symbol: str) -> str:
     return f"{base}-USDT-SWAP"
 
 
+def discover_top_symbols(limit: int = 250, preferred_exchange: str = "MEXC", min_vol_usd: float = 2_000_000.0):
+    """Автопідбір ТОП-N найліквідніших крипто-ф'ючерсів USDT (MEXC -> Gate.io -> Binance) + резервний пул."""
+    cfg = load_coins_config()
+    discovered = []
+    seen = set()
+
+    def add_sym(raw_sym: str):
+        s = raw_sym.upper().replace("_", "").replace("-", "")
+        if s.endswith("SWAP"):
+            s = s[:-4]
+        if s not in seen and not is_excluded_discovery(s):
+            seen.add(s)
+            discovered.append(s)
+
+    for s in cfg["усі_100"]:
+        if len(discovered) >= limit:
+            break
+        add_sym(s)
+
+    if len(discovered) < limit:
+        ranked = []
+        if preferred_exchange.upper() == "MEXC" or not ranked:
+            root = http_get_json("https://contract.mexc.com/api/v1/contract/ticker", timeout=12.0, retries=2)
+            rows = (root or {}).get("data") or []
+            if isinstance(rows, list) and rows:
+                for r in rows:
+                    sym = str(r.get("symbol") or "")
+                    if not sym.endswith("_USDT"):
+                        continue
+                    vol_usd = float(r.get("amount24") or 0.0)
+                    if vol_usd >= min_vol_usd:
+                        ranked.append((vol_usd, sym.replace("_", "")))
+
+        if len(ranked) < limit:
+            arr = http_get_json("https://api.gateio.ws/api/v4/futures/usdt/tickers", timeout=12.0, retries=2)
+            if isinstance(arr, list) and arr:
+                for r in arr:
+                    sym = str(r.get("contract") or "")
+                    if not sym.endswith("_USDT"):
+                        continue
+                    vol_usd = float(r.get("volume_24h_settle") or r.get("volume_24h_quote") or 0.0)
+                    if vol_usd >= min_vol_usd:
+                        ranked.append((vol_usd, sym.replace("_", "")))
+
+        if len(ranked) < limit:
+            arr = http_get_json("https://fapi.binance.com/fapi/v1/ticker/24hr", timeout=12.0, retries=2)
+            if isinstance(arr, list) and arr:
+                for r in arr:
+                    sym = str(r.get("symbol") or "")
+                    vol_usd = float(r.get("quoteVolume") or 0.0)
+                    if sym.endswith("USDT") and vol_usd >= min_vol_usd:
+                        ranked.append((vol_usd, sym))
+
+        ranked.sort(key=lambda x: -x[0])
+        for _, sym in ranked:
+            if len(discovered) >= limit:
+                break
+            add_sym(sym)
+
+    if len(discovered) < limit:
+        for s in cfg.get("усі_250", []):
+            if len(discovered) >= limit:
+                break
+            add_sym(s)
+
+    return discovered[:limit]
+
+
+def load_active_universe(limit: int = 250):
+    """Завантажує збережений активний список монет (для --no-fetch), або config/coins_250.json."""
+    if os.path.exists(UNIVERSE_CACHE_PATH):
+        try:
+            with open(UNIVERSE_CACHE_PATH, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            syms = data.get("монети") or []
+            if len(syms) >= min(limit, 50):
+                return syms[:limit]
+        except Exception:
+            pass
+    cfg = load_coins_config()
+    pool = cfg.get("усі_250") if limit > 100 else cfg.get("усі_100")
+    return (pool or cfg["усі_100"])[:limit]
+
+
 def fetch_mexc_1h(symbol: str, days: int = 365):
-    """Завантаження реальних 1H свічок з MEXC Futures API."""
     pair = to_underscore_pair(symbol)
     now_sec = int(time.time())
     start_sec = now_sec - days * 86400
@@ -136,7 +251,7 @@ def fetch_mexc_1h(symbol: str, days: int = 365):
             f"https://contract.mexc.com/api/v1/contract/kline/{urllib.parse.quote(pair)}"
             f"?interval=Min60&start={cur_start}&end={cur_end}"
         )
-        root = http_get_json(url, timeout=11.0)
+        root = http_get_json(url, timeout=10.0, retries=2)
         if root and root.get("success") and isinstance(root.get("data"), dict):
             d = root["data"]
             times = d.get("time") or []
@@ -153,12 +268,11 @@ def fetch_mexc_1h(symbol: str, days: int = 365):
                 if c > 0 and h >= l:
                     bars_map[ts_ms] = [ts_ms, o, h, l, c, v]
         cur_start = cur_end + 3600
-        time.sleep(0.04)
+        time.sleep(0.02)
     return [bars_map[k] for k in sorted(bars_map.keys())]
 
 
 def fetch_gateio_1h(symbol: str, days: int = 365):
-    """Завантаження реальних 1H свічок з Gate.io Futures API (працює без геоблокування на GitHub Actions)."""
     pair = to_underscore_pair(symbol)
     now_sec = int(time.time())
     start_sec = now_sec - days * 86400
@@ -171,7 +285,7 @@ def fetch_gateio_1h(symbol: str, days: int = 365):
             f"https://api.gateio.ws/api/v4/futures/usdt/candlesticks"
             f"?contract={urllib.parse.quote(pair)}&interval=1h&from={cur_start}&to={cur_end}"
         )
-        arr = http_get_json(url, timeout=11.0)
+        arr = http_get_json(url, timeout=10.0, retries=2)
         if isinstance(arr, list) and arr:
             for row in arr:
                 if not isinstance(row, dict):
@@ -185,12 +299,11 @@ def fetch_gateio_1h(symbol: str, days: int = 365):
                 if ts_ms > 0 and c > 0 and h >= l:
                     bars_map[ts_ms] = [ts_ms, o, h, l, c, v]
         cur_start = cur_end + 3600
-        time.sleep(0.04)
+        time.sleep(0.02)
     return [bars_map[k] for k in sorted(bars_map.keys())]
 
 
 def fetch_okx_1h(symbol: str, days: int = 365):
-    """Завантаження реальних 1H свічок з OKX Perpetual API (по 300 свічок за запит)."""
     inst_id = to_okx_swap_id(symbol)
     now_ms = int(time.time() * 1000)
     start_ms = now_ms - days * 86400 * 1000
@@ -202,7 +315,7 @@ def fetch_okx_1h(symbol: str, days: int = 365):
             f"https://www.okx.com/api/v5/market/history-candles"
             f"?instId={urllib.parse.quote(inst_id)}&bar=1H&after={after_ts}&limit=300"
         )
-        root = http_get_json(url, timeout=11.0)
+        root = http_get_json(url, timeout=9.0, retries=2)
         rows = (root or {}).get("data") or []
         if not rows:
             break
@@ -217,12 +330,11 @@ def fetch_okx_1h(symbol: str, days: int = 365):
         if earliest <= start_ms or earliest >= after_ts:
             break
         after_ts = earliest
-        time.sleep(0.04)
+        time.sleep(0.02)
     return [bars_map[k] for k in sorted(bars_map.keys())]
 
 
 def fetch_binance_1h(symbol: str, days: int = 365):
-    """Завантаження реальних 1H свічок з Binance USDT-M Futures API (1500 свічок/сторінка)."""
     sym = symbol.upper().replace("_", "")
     now_ms = int(time.time() * 1000)
     start_ms = now_ms - days * 86400 * 1000
@@ -233,7 +345,7 @@ def fetch_binance_1h(symbol: str, days: int = 365):
             f"https://fapi.binance.com/fapi/v1/klines?symbol={urllib.parse.quote(sym)}"
             f"&interval=1h&startTime={cur_start}&limit=1500"
         )
-        arr = http_get_json(url, timeout=11.0)
+        arr = http_get_json(url, timeout=9.0, retries=2)
         if not isinstance(arr, list) or not arr:
             break
         last_t = cur_start
@@ -249,12 +361,11 @@ def fetch_binance_1h(symbol: str, days: int = 365):
         if len(arr) < 100:
             break
         cur_start = last_t + 3_600_000
-        time.sleep(0.03)
+        time.sleep(0.02)
     return [bars_map[k] for k in sorted(bars_map.keys())]
 
 
 def fetch_bybit_1h(symbol: str, days: int = 365):
-    """Завантаження реальних 1H свічок з Bybit V5 Linear API (1000 свічок/сторінка)."""
     sym = symbol.upper().replace("_", "")
     now_ms = int(time.time() * 1000)
     start_ms = now_ms - days * 86400 * 1000
@@ -265,7 +376,7 @@ def fetch_bybit_1h(symbol: str, days: int = 365):
             f"https://api.bybit.com/v5/market/kline?category=linear&symbol={urllib.parse.quote(sym)}"
             f"&interval=60&end={cur_end}&limit=1000"
         )
-        root = http_get_json(url, timeout=11.0)
+        root = http_get_json(url, timeout=9.0, retries=2)
         lst = (((root or {}).get("result") or {}).get("list")) or []
         if not lst:
             break
@@ -280,18 +391,16 @@ def fetch_bybit_1h(symbol: str, days: int = 365):
         if len(lst) < 50 or earliest >= cur_end:
             break
         cur_end = earliest - 3_600_000
-        time.sleep(0.03)
+        time.sleep(0.02)
     return [bars_map[k] for k in sorted(bars_map.keys())]
 
 
 def fetch_funding_history(symbol: str):
-    """Завантаження реальної історії 8h фандингу (у б.п.) з MEXC -> Gate.io -> Binance."""
     pair = to_underscore_pair(symbol)
     out = {}
 
-    # 1. MEXC
     url = f"https://contract.mexc.com/api/v1/contract/funding_rate/history?symbol={urllib.parse.quote(pair)}&page_num=1&page_size=1000"
-    root = http_get_json(url, timeout=10.0)
+    root = http_get_json(url, timeout=7.0, retries=2)
     if root and root.get("success") and isinstance(root.get("data"), dict):
         for it in (root["data"].get("resultList") or []):
             ts = int(it.get("settleTime") or 0)
@@ -299,10 +408,9 @@ def fetch_funding_history(symbol: str):
             if ts > 0:
                 out[ts] = round(fr, 4)
 
-    # 2. Gate.io резерв
     if len(out) < 50:
         g_url = f"https://api.gateio.ws/api/v4/futures/usdt/funding_rate?contract={urllib.parse.quote(pair)}&limit=1000"
-        arr = http_get_json(g_url, timeout=10.0)
+        arr = http_get_json(g_url, timeout=7.0, retries=2)
         if isinstance(arr, list):
             for it in arr:
                 ts = int(float(it.get("t", 0))) * 1000
@@ -310,11 +418,10 @@ def fetch_funding_history(symbol: str):
                 if ts > 0:
                     out[ts] = round(fr, 4)
 
-    # 3. Binance резерв
     if len(out) < 50:
         sym = symbol.upper().replace("_", "")
         b_url = f"https://fapi.binance.com/fapi/v1/fundingRate?symbol={urllib.parse.quote(sym)}&limit=1000"
-        arr = http_get_json(b_url, timeout=10.0)
+        arr = http_get_json(b_url, timeout=7.0, retries=1)
         if isinstance(arr, list):
             for it in arr:
                 ts = int(it.get("fundingTime") or 0)
@@ -387,11 +494,12 @@ def export_symbol_csv(out_dir: str, ds: dict):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Завантажувач реальних 1H свічок та фандингу для 100 монет (UA)")
+    parser = argparse.ArgumentParser(description="Завантажувач реальних 1H свічок та фандингу до 250 монет (UA)")
     parser.add_argument("--days", type=int, default=365, help="Глибина історії у днях (за замовчуванням 365)")
-    parser.add_argument("--limit", type=int, default=100, help="Кількість монет із пулу 100 (за замовчуванням 100)")
+    parser.add_argument("--limit", type=int, default=250, help="Кількість монет (від 10 до 300, за замовчуванням 250)")
     parser.add_argument("--exchange", type=str, default="MEXC", choices=["MEXC", "BINANCE", "BYBIT", "GATEIO", "OKX"])
-    parser.add_argument("--workers", type=int, default=6, help="Кількість паралельних потоків завантаження")
+    parser.add_argument("--workers", type=int, default=8, help="Кількість паралельних потоків завантаження")
+    parser.add_argument("--min-vol-usd", type=float, default=2_000_000.0, help="Мін. добовий обсяг ($) для автопідбору")
     parser.add_argument("--db", type=str, default=DEFAULT_DB_PATH, help="Шлях до файлу SQLite кешу")
     parser.add_argument("--force", action="store_true", help="Ігнорувати кеш і завантажити наново")
     parser.add_argument("--export-csv-dir", type=str, default="", help="Папка для збереження сирих CSV свічок")
@@ -399,15 +507,30 @@ def main():
 
     init_db(args.db)
     cfg = load_coins_config()
-    coins = cfg["усі_100"][: max(1, min(100, args.limit))]
-    symbols = [cfg["орієнтир"]] + coins
+    lim = max(1, min(300, args.limit))
+    coins = discover_top_symbols(limit=lim, preferred_exchange=args.exchange, min_vol_usd=args.min_vol_usd)
 
-    print(f"=== Завантаження реальних даних: {len(symbols)} пар | {args.days} днів | пріоритет: {args.exchange} ===")
+    os.makedirs(CACHE_DIR, exist_ok=True)
+    with open(UNIVERSE_CACHE_PATH, "w", encoding="utf-8") as f:
+        json.dump(
+            {
+                "дата_utc": datetime.datetime.now(tz=datetime.timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC"),
+                "біржа": args.exchange,
+                "запитано": lim,
+                "монети": coins,
+            },
+            f,
+            ensure_ascii=False,
+            indent=2,
+        )
+
+    symbols = [cfg["орієнтир"]] + coins
+    print(f"=== Завантаження реальних даних: {len(symbols)} пар (BTC + {len(coins)} альтів) | {args.days} днів | пріоритет: {args.exchange} ===")
     loaded_ok = 0
     total_bars = 0
     sources_stat = {}
 
-    with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, min(12, args.workers))) as pool:
+    with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, min(14, args.workers))) as pool:
         futs = {
             pool.submit(load_symbol_dataset, s, args.days, args.exchange, args.db, args.force): s
             for s in symbols
@@ -427,15 +550,17 @@ def main():
                     if args.export_csv_dir:
                         export_symbol_csv(args.export_csv_dir, ds)
                     tag = "КЕШ" if ds.get("cached") else "API"
-                    print(f"[{done:3d}/{len(symbols)}] {sym:13s} -> {n_bars:5d} свічок 1H | фандинг: {len(ds.get('funding', [])):4d} | {src} ({tag})")
+                    if done <= 25 or done % 10 == 0 or done == len(symbols):
+                        print(f"[{done:3d}/{len(symbols)}] {sym:13s} -> {n_bars:5d} свічок 1H | фандинг: {len(ds.get('funding', [])):4d} | {src} ({tag})")
                 else:
-                    print(f"[{done:3d}/{len(symbols)}] {sym:13s} -> ПРОПУЩЕНО (недостатньо реальних свічок: {n_bars})")
+                    print(f"[{done:3d}/{len(symbols)}] {sym:13s} -> ПРОПУЩЕНО (мало свічок: {n_bars})")
             except Exception as e:
                 print(f"[{done:3d}/{len(symbols)}] {sym:13s} -> ПОМИЛКА: {e}")
 
     print("-" * 72)
     print(f"Завершено! Завантажено пар: {loaded_ok}/{len(symbols)} | Усього реальних 1H свічок: {total_bars:,}")
     print(f"Розподіл джерел: {sources_stat}")
+    print(f"Список активних пар збережено у: {UNIVERSE_CACHE_PATH}")
     print(f"База кешу SQLite: {args.db}")
 
 
