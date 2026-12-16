@@ -118,11 +118,11 @@ def put_cached(cache_key: str, source: str, data: dict, db_path: str = DEFAULT_D
         conn.close()
 
 
-def http_get_json(url: str, timeout: float = 10.0, retries: int = 3):
+def http_get_json(url: str, timeout: float = 11.0, retries: int = 4):
     req = urllib.request.Request(
         url,
         headers={
-            "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) MexcAiRealDataUA/2.0",
+            "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) MexcAiRealDataUA/2.6",
             "Accept": "application/json",
         },
     )
@@ -132,11 +132,11 @@ def http_get_json(url: str, timeout: float = 10.0, retries: int = 3):
                 return json.loads(resp.read().decode("utf-8"))
         except urllib.error.HTTPError as e:
             if e.code in (429, 418, 502, 503, 504):
-                time.sleep(0.45 * (attempt + 1))
+                time.sleep(0.85 * (attempt + 1))
                 continue
             return None
         except Exception:
-            time.sleep(0.25 * (attempt + 1))
+            time.sleep(0.45 * (attempt + 1))
     return None
 
 
@@ -252,7 +252,7 @@ def fetch_mexc_1h(symbol: str, days: int = 365):
             f"https://contract.mexc.com/api/v1/contract/kline/{urllib.parse.quote(pair)}"
             f"?interval=Min60&start={cur_start}&end={cur_end}"
         )
-        root = http_get_json(url, timeout=10.0, retries=2)
+        root = http_get_json(url, timeout=11.0, retries=4)
         if root and root.get("success") and isinstance(root.get("data"), dict):
             d = root["data"]
             times = d.get("time") or []
@@ -286,7 +286,7 @@ def fetch_gateio_1h(symbol: str, days: int = 365):
             f"https://api.gateio.ws/api/v4/futures/usdt/candlesticks"
             f"?contract={urllib.parse.quote(pair)}&interval=1h&from={cur_start}&to={cur_end}"
         )
-        arr = http_get_json(url, timeout=10.0, retries=2)
+        arr = http_get_json(url, timeout=11.0, retries=4)
         if isinstance(arr, list) and arr:
             for row in arr:
                 if not isinstance(row, dict):
@@ -451,16 +451,28 @@ def load_symbol_dataset(
 ):
     sym = symbol.upper().replace("_", "")
     pref = preferred_exchange.upper().strip()
-    cache_key = f"{pref}_{sym}_{days}d_ua_v1"
+    cache_key = f"{pref}_{sym}_{days}d_ua_v2"
+    is_btc = (sym == "BTCUSDT")
+    now_ms = int(time.time() * 1000)
+    fresh_cutoff_ms = now_ms - 72 * 3_600_000  # Останній бар не старший за 3 дні!
+
+    def is_complete(bars_list):
+        if not bars_list:
+            return False
+        req_ratio = 0.92 if is_btc else 0.80
+        min_req = max(120, int(days * 24 * req_ratio))
+        is_fresh = int(bars_list[-1][0]) >= fresh_cutoff_ms
+        return len(bars_list) >= min_req and is_fresh
 
     if not force_refresh:
         cached = get_cached(cache_key, db_path=db_path)
         if cached is not None:
             source, payload = cached
-            return {"symbol": sym, "source": source, "cached": True, **payload}
+            if (not is_btc) or is_complete(payload.get("bars", [])):
+                return {"symbol": sym, "source": source, "cached": True, **payload}
 
-    order = [pref] + [ex for ex in ("MEXC", "GATEIO", "BINANCE", "BYBIT", "OKX") if ex != pref]
-    min_bars = max(120, int(days * 24 * 0.45))
+    order = [pref] + [ex for ex in ("GATEIO", "OKX", "MEXC", "BINANCE", "BYBIT") if ex != pref]
+    merged_map = {}
     best_bars = []
     best_source = pref
 
@@ -469,11 +481,25 @@ def load_symbol_dataset(
         if not fn:
             continue
         bars = fn(sym, days)
-        if len(bars) > len(best_bars):
-            best_bars = bars
-            best_source = ex
-        if len(best_bars) >= min_bars:
-            break
+        if bars:
+            if len(bars) > len(best_bars):
+                best_bars = bars
+                best_source = ex
+            # Для BTC (або якщо основне джерело обрізало частину року) доповнюємо пропущені години з резерву
+            for b in bars:
+                if b[0] not in merged_map:
+                    merged_map[b[0]] = b
+            merged_sorted = [merged_map[k] for k in sorted(merged_map.keys())]
+            if is_complete(best_bars):
+                break
+            if is_btc and is_complete(merged_sorted):
+                best_bars = merged_sorted
+                best_source = f"{best_source}+MERGE"
+                break
+
+    if is_btc and len(merged_map) > len(best_bars):
+        best_bars = [merged_map[k] for k in sorted(merged_map.keys())]
+        best_source = f"{best_source}+MERGE"
 
     funding = fetch_funding_history(sym) if len(best_bars) >= 60 else []
     payload = {"bars": best_bars, "funding": funding}
@@ -499,7 +525,7 @@ def main():
     parser.add_argument("--days", type=int, default=365, help="Глибина історії у днях (за замовчуванням 365)")
     parser.add_argument("--limit", type=int, default=250, help="Кількість монет (від 10 до 300, за замовчуванням 250)")
     parser.add_argument("--exchange", type=str, default="MEXC", choices=["MEXC", "BINANCE", "BYBIT", "GATEIO", "OKX"])
-    parser.add_argument("--workers", type=int, default=8, help="Кількість паралельних потоків завантаження")
+    parser.add_argument("--workers", type=int, default=5, help="Кількість паралельних потоків завантаження")
     parser.add_argument("--min-vol-usd", type=float, default=2_000_000.0, help="Мін. добовий обсяг ($) для автопідбору")
     parser.add_argument("--db", type=str, default=DEFAULT_DB_PATH, help="Шлях до файлу SQLite кешу")
     parser.add_argument("--force", action="store_true", help="Ігнорувати кеш і завантажити наново")

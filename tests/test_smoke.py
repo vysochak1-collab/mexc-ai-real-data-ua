@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 Автоматичний димовий тест (unit-test) для перевірки бази SQLite,
-пулу 250 монет, виключення сировини (UKOIL) та Раунду 5 (final_router_test.py).
+пулу 250 монет, виключення сировини (UKOIL) та Раунду 6 (profit_engine_test.py).
 """
 
 import math
@@ -13,7 +13,7 @@ ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT_DIR, "scripts"))
 
 from fetch_real_data import init_db, is_excluded_discovery, load_coins_config, put_cached
-from final_router_test import format_final_md, run_final_v275
+from profit_engine_test import format_profit_md, run_profit_engine
 from run_backtest import is_excluded_tradfi, precompute_series
 from trend_lab import sliding_max_prev, sliding_min_prev
 
@@ -53,22 +53,23 @@ def main():
         db_path = os.path.join(tmp, "test.db")
         init_db(db_path)
         btc_bars = make_test_bars(0.0, 420)
-        put_cached("MEXC_BTCUSDT_30d_ua_v1", "TEST", {"bars": btc_bars, "funding": []}, db_path=db_path)
+        put_cached("MEXC_BTCUSDT_30d_ua_v2", "TEST", {"bars": btc_bars, "funding": []}, db_path=db_path)
         btc_s = precompute_series(btc_bars, [])
         coin_models = []
         for idx, sym in enumerate(cfg_coins["усі_250"][:10], 1):
             b = make_test_bars(float(idx), 420)
             coin_models.append({"symbol": sym, "source": "TEST", "s": precompute_series(b, [])})
 
-        c_rows, r_rows, win, _ = run_final_v275(btc_s, coin_models, days=30, deposit=1000.0, risk_pct=1.50)
-        assert len(c_rows) == 8, f"Очікувалося 8 збірок, отримано {len(c_rows)}"
-        assert len(r_rows) == 9, f"Очікувалося 9 ризик-профілів, отримано {len(r_rows)}"
-        md = format_final_md(
+        c_rows, r_rows, win, _ = run_profit_engine(btc_s, coin_models, days=30, deposit=1000.0, risk_pct=2.00)
+        assert len(c_rows) == 8, f"Очікувалося 8 архітектур, отримано {len(c_rows)}"
+        assert len(r_rows) == 10, f"Очікувалося 10 ризик-профілів, отримано {len(r_rows)}"
+        md = format_profit_md(
             c_rows, r_rows, win,
-            {"біржа": "MEXC", "днів": 30, "запитано_монет": 250, "активних_монет": 10, "усього_свічок": 420 * 11},
+            {"біржа": "MEXC", "днів": 30, "період_btc": "2026-11-16 .. 2026-12-16", "свічок_btc": 420, "місяців_btc": 2,
+             "запитано_монет": 250, "активних_монет": 10, "усього_свічок": 420 * 11},
         )
-        assert "Раунд 5 (v27.5)" in md and "Фінальне A/B-порівняння 8 чистих збірок" in md
-    print("OK: Усі димові тести Раунду 5 (v27.5: 8 фінальних збірок, 9 ризиків, 250 монет) пройшли без помилок!")
+        assert "Раунд 6 (v27.6)" in md and "Перевірка повноти періоду BTCUSDT" in md
+    print("OK: Усі димові тести Раунду 6 (v27.6: повний BTC-контроль, пірамідинг, 8 архітектур, 10 ризиків) пройшли без помилок!")
 
 
 if __name__ == "__main__":
