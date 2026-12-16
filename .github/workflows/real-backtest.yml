@@ -1,4 +1,4 @@
-name: Реальні дані та чесний бектест v26.9 (UA)
+name: Реальні дані, v27.1 та Турнір 11 стратегій (UA)
 
 on:
   workflow_dispatch:
@@ -43,7 +43,7 @@ on:
         default: "1.75"
         type: string
       save_to_repo:
-        description: "Зберегти звіт у папку reports/ репозиторію"
+        description: "Зберегти звіти у папку reports/ репозиторію"
         required: true
         default: true
         type: boolean
@@ -53,7 +53,7 @@ permissions:
 
 jobs:
   fetch-and-backtest:
-    name: Завантаження 1H свічок та чесний A/B-розрахунок (v26.9 vs v26.6)
+    name: Реальні 1H свічки + v27.1 + Турнір 11 стратегій
     runs-on: ubuntu-latest
     steps:
       - name: Отримати код репозиторію
@@ -75,7 +75,7 @@ jobs:
             --limit "${{ inputs.limit || '100' }}" \
             --workers 6
 
-      - name: Виконати чесний A/B-бектест v26.9 vs v26.6 на реальних свічках
+      - name: Виконати A/B-бектест v27.1 vs v27.0 vs v26.9 vs v26.6
         run: |
           python3 scripts/run_backtest.py \
             --exchange "${{ inputs.exchange || 'MEXC' }}" \
@@ -85,27 +85,43 @@ jobs:
             --risk "${{ inputs.risk || '1.75' }}" \
             --no-fetch
 
-      - name: Опублікувати підсумок у GitHub Actions Summary
+      - name: Виконати Турнір 11 незалежних стратегій (H1 vs H2)
         run: |
+          python3 scripts/strategy_tournament.py \
+            --exchange "${{ inputs.exchange || 'MEXC' }}" \
+            --days "${{ inputs.days || '365' }}" \
+            --limit "${{ inputs.limit || '100' }}" \
+            --deposit "${{ inputs.deposit || '1000' }}" \
+            --risk "${{ inputs.risk || '1.75' }}" \
+            --no-fetch
+
+      - name: Опублікувати обидва звіти у GitHub Actions Summary
+        run: |
+          cat reports/tournament_ua.md >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          echo "---" >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
           cat reports/summary_ua.md >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Зберегти звіти як артефакт для завантаження
+      - name: Зберегти всі звіти як артефакт для завантаження
         uses: actions/upload-artifact@v4
         with:
-          name: real-backtest-reports-v26-9-optimal-ua
+          name: real-backtest-tournament-v27-1-ua
           path: |
+            reports/tournament_ua.md
+            reports/tournament_ua.json
+            reports/summary_ua.md
             reports/latest_report.json
             reports/trades_real.csv
             reports/weekly_real.csv
-            reports/summary_ua.md
 
       - name: Закомітити оновлені звіти у репозиторій
         if: ${{ inputs.save_to_repo != false }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add reports/latest_report.json reports/trades_real.csv reports/weekly_real.csv reports/summary_ua.md
+          git add reports/tournament_ua.md reports/tournament_ua.json reports/summary_ua.md reports/latest_report.json reports/trades_real.csv reports/weekly_real.csv
           if ! git diff --cached --quiet; then
-            git commit -m "Оновлено реальні дані та A/B-звіт бектесту v26.9 (UA)"
+            git commit -m "Оновлено реальні дані: v27.1 та Турнір 11 стратегій (UA)"
             git push
           fi
