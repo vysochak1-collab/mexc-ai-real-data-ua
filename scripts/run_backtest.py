@@ -26,7 +26,7 @@ REPORTS_DIR = os.path.join(ROOT_DIR, "reports")
 EXCLUDED_TRADFI = {
     "PAXGUSDT", "XAUTUSDT", "USDCUSDT", "FDUSDUSDT", "TUSDUSDT", "USDPUSDT",
     "DAIUSDT", "EURUSDT", "GBPUSDT", "AUDUSDT", "JPYUSDT", "XAGUSDT",
-    "SPXUSDT", "NDXUSDT", "USOILUSDT", "BTCSTUSDT", "BTCDOMUSDT", "DEFIUSDT",
+    "SPXUSDT", "NDXUSDT", "USOILUSDT", "UKOILUSDT", "WTIUSDT", "BRENTUSDT", "XPTUSDT", "XPDUSDT", "NATGASUSDT", "COPPERUSDT", "BTCSTUSDT", "BTCDOMUSDT", "DEFIUSDT",
     "NVIDIAUSDT", "NVDAUSDT", "TSLAUSDT", "AAPLUSDT", "MSFTUSDT", "AMZNUSDT",
     "METAUSDT", "GOOGLUSDT", "GOOGUSDT", "COINUSDT", "MSTRUSDT", "NFLXUSDT",
     "AMDUSDT", "PLTRUSDT", "QQQUSDT", "SPYUSDT", "INTCUSDT", "HOODUSDT",
@@ -41,6 +41,7 @@ def is_excluded_tradfi(symbol: str) -> bool:
         s in EXCLUDED_TRADFI
         or s.endswith("STOCKUSDT")
         or s.endswith("ETFUSDT")
+        or s.endswith("OILUSDT")
         or s.startswith(("XAU", "XAG", "USD", "EUR", "GBP", "JPY"))
     )
 
