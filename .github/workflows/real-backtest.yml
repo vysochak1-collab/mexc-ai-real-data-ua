@@ -1,4 +1,4 @@
-name: Раунд 2 — Трендова лабораторія та оптимізація прибутку (UA)
+name: Раунд 3 — Контрольний тест на 250 реальних монетах (UA)
 
 on:
   workflow_dispatch:
@@ -24,14 +24,15 @@ on:
           - "180"
           - "90"
       limit:
-        description: "Кількість монет із пулу 100"
+        description: "Кількість монет для тесту"
         required: true
-        default: "100"
+        default: "250"
         type: choice
         options:
+          - "250"
+          - "150"
           - "100"
-          - "75"
-          - "30"
+          - "50"
       deposit:
         description: "Стартовий депозит ($ USDT)"
         required: true
@@ -52,9 +53,10 @@ permissions:
   contents: write
 
 jobs:
-  trend-lab-backtest:
-    name: Реальні 1H свічки + Раунд 2 (13 стратегій + 10 ризик-профілів)
+  trend-lab-250:
+    name: 250 реальних монет (1H) + Раунд 3 (12 варіантів + 10 ризиків)
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - name: Отримати код репозиторію
         uses: actions/checkout@v4
@@ -67,20 +69,20 @@ jobs:
       - name: Автоматична перевірка коду (димовий тест)
         run: python3 tests/test_smoke.py
 
-      - name: Завантажити реальні 1H свічки та 8h фандинг
+      - name: Завантажити реальні 1H свічки та 8h фандинг (до 250 монет)
         run: |
           python3 scripts/fetch_real_data.py \
             --exchange "${{ inputs.exchange || 'MEXC' }}" \
             --days "${{ inputs.days || '365' }}" \
-            --limit "${{ inputs.limit || '100' }}" \
-            --workers 6
+            --limit "${{ inputs.limit || '250' }}" \
+            --workers 8
 
-      - name: Запустити Раунд 2 — Трендову лабораторію та матрицю ризиків
+      - name: Запустити Раунд 3 — Контрольний тест і матрицю ризиків
         run: |
           python3 scripts/trend_lab.py \
             --exchange "${{ inputs.exchange || 'MEXC' }}" \
             --days "${{ inputs.days || '365' }}" \
-            --limit "${{ inputs.limit || '100' }}" \
+            --limit "${{ inputs.limit || '250' }}" \
             --deposit "${{ inputs.deposit || '1000' }}" \
             --risk "${{ inputs.risk || '1.75' }}" \
             --no-fetch
@@ -92,7 +94,7 @@ jobs:
       - name: Зберегти звіти як артефакт для завантаження
         uses: actions/upload-artifact@v4
         with:
-          name: real-trend-lab-v27-2-ua
+          name: real-trend-lab-250-v27-3-ua
           path: |
             reports/trend_lab_ua.md
             reports/trend_lab_ua.json
@@ -105,6 +107,6 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add reports/trend_lab_ua.md reports/trend_lab_ua.json reports/best_trades_real.csv
           if ! git diff --cached --quiet; then
-            git commit -m "Оновлено Раунд 2: Трендова лабораторія та матриця ризиків (UA)"
+            git commit -m "Оновлено Раунд 3: контрольний тест на 250 реальних монетах (UA)"
             git push
           fi
