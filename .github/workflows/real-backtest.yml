@@ -1,4 +1,4 @@
-name: Раунд 3 — Контрольний тест на 250 реальних монетах (UA)
+name: Раунд 4 — Турнір 13 стратегій по 4 станах ринку (250 монет, UA)
 
 on:
   workflow_dispatch:
@@ -39,9 +39,9 @@ on:
         default: "1000"
         type: string
       risk:
-        description: "Базовий ризик на угоду (%)"
+        description: "Фіксований ризик на угоду (%)"
         required: true
-        default: "1.75"
+        default: "1.50"
         type: string
       save_to_repo:
         description: "Зберегти звіти у папку reports/ репозиторію"
@@ -53,10 +53,10 @@ permissions:
   contents: write
 
 jobs:
-  trend-lab-250:
-    name: 250 реальних монет (1H) + Раунд 3 (12 варіантів + 10 ризиків)
+  regime-tournament-250:
+    name: 250 реальних монет (1H+4H) + Турнір 13 стратегій по 4 режимах
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 35
     steps:
       - name: Отримати код репозиторію
         uses: actions/checkout@v4
@@ -77,36 +77,36 @@ jobs:
             --limit "${{ inputs.limit || '250' }}" \
             --workers 8
 
-      - name: Запустити Раунд 3 — Контрольний тест і матрицю ризиків
+      - name: Запустити Раунд 4 — Турнір 13 стратегій + Авто-Роутер
         run: |
-          python3 scripts/trend_lab.py \
+          python3 scripts/regime_tournament.py \
             --exchange "${{ inputs.exchange || 'MEXC' }}" \
             --days "${{ inputs.days || '365' }}" \
             --limit "${{ inputs.limit || '250' }}" \
             --deposit "${{ inputs.deposit || '1000' }}" \
-            --risk "${{ inputs.risk || '1.75' }}" \
+            --risk "${{ inputs.risk || '1.50' }}" \
             --no-fetch
 
       - name: Опублікувати звіт у GitHub Actions Summary
         run: |
-          cat reports/trend_lab_ua.md >> "$GITHUB_STEP_SUMMARY"
+          cat reports/regime_tournament_ua.md >> "$GITHUB_STEP_SUMMARY"
 
       - name: Зберегти звіти як артефакт для завантаження
         uses: actions/upload-artifact@v4
         with:
-          name: real-trend-lab-250-v27-3-ua
+          name: real-regime-tournament-250-v27-4-ua
           path: |
-            reports/trend_lab_ua.md
-            reports/trend_lab_ua.json
-            reports/best_trades_real.csv
+            reports/regime_tournament_ua.md
+            reports/regime_tournament_ua.json
+            reports/regime_best_trades.csv
 
       - name: Закомітити оновлені звіти у репозиторій
         if: ${{ inputs.save_to_repo != false }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add reports/trend_lab_ua.md reports/trend_lab_ua.json reports/best_trades_real.csv
+          git add reports/regime_tournament_ua.md reports/regime_tournament_ua.json reports/regime_best_trades.csv
           if ! git diff --cached --quiet; then
-            git commit -m "Оновлено Раунд 3: контрольний тест на 250 реальних монетах (UA)"
+            git commit -m "Оновлено Раунд 4: турнір 13 стратегій по 4 станах ринку (250 монет, UA)"
             git push
           fi
