@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 Автоматичний димовий тест (unit-test) для перевірки бази SQLite,
-пулу 250 монет, виключення сировини (UKOIL) та Раунду 4 (regime_tournament.py).
+пулу 250 монет, виключення сировини (UKOIL) та Раунду 5 (final_router_test.py).
 """
 
 import math
@@ -13,9 +13,9 @@ ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT_DIR, "scripts"))
 
 from fetch_real_data import init_db, is_excluded_discovery, load_coins_config, put_cached
+from final_router_test import format_final_md, run_final_v275
 from run_backtest import is_excluded_tradfi, precompute_series
 from trend_lab import sliding_max_prev, sliding_min_prev
-from regime_tournament import format_regime_md, run_regime_tournament
 
 
 def make_test_bars(seed_shift: float, count: int = 420):
@@ -60,16 +60,15 @@ def main():
             b = make_test_bars(float(idx), 420)
             coin_models.append({"symbol": sym, "source": "TEST", "s": precompute_series(b, [])})
 
-        s_rows, r_rows, chosen, reg_dist, _ = run_regime_tournament(btc_s, coin_models, days=30, deposit=1000.0, risk_pct=1.50)
-        assert len(s_rows) == 13, f"Очікувалося 13 стратегій, отримано {len(s_rows)}"
-        assert len(r_rows) == 5, f"Очікувалося 5 сценаріїв роутера, отримано {len(r_rows)}"
-        assert len(chosen) >= 1
-        md = format_regime_md(
-            s_rows, r_rows, chosen, reg_dist,
+        c_rows, r_rows, win, _ = run_final_v275(btc_s, coin_models, days=30, deposit=1000.0, risk_pct=1.50)
+        assert len(c_rows) == 8, f"Очікувалося 8 збірок, отримано {len(c_rows)}"
+        assert len(r_rows) == 9, f"Очікувалося 9 ризик-профілів, отримано {len(r_rows)}"
+        md = format_final_md(
+            c_rows, r_rows, win,
             {"біржа": "MEXC", "днів": 30, "запитано_монет": 250, "активних_монет": 10, "усього_свічок": 420 * 11},
         )
-        assert "Раунд 4 — Турнір 13 стратегій" in md and "Авто-Роутера" in md
-    print("OK: Усі димові тести Раунду 4 (13 стратегій, 4 режими, Авто-Роутер, 250 монет) пройшли без помилок!")
+        assert "Раунд 5 (v27.5)" in md and "Фінальне A/B-порівняння 8 чистих збірок" in md
+    print("OK: Усі димові тести Раунду 5 (v27.5: 8 фінальних збірок, 9 ризиків, 250 монет) пройшли без помилок!")
 
 
 if __name__ == "__main__":
