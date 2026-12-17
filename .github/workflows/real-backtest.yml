@@ -1,4 +1,4 @@
-name: Раунд 6 (v27.6) — Двигун максимального прибутку (повний рік, 250 монет, UA)
+name: Раунд 7 (v27.8) — FVG 1H + Поради 6-річного аудиту S1 SHORT (250 монет, UA)
 
 on:
   workflow_dispatch:
@@ -15,14 +15,15 @@ on:
           - BYBIT
           - OKX
       days:
-        description: "Глибина історії (днів)"
+        description: "Глибина історії (днів — 365 = 1 рік, 730 = 2 роки, 1095 = 3 роки)"
         required: true
         default: "365"
         type: choice
         options:
           - "365"
+          - "730"
+          - "1095"
           - "180"
-          - "90"
       limit:
         description: "Кількість монет для тесту"
         required: true
@@ -39,9 +40,9 @@ on:
         default: "1000"
         type: string
       risk:
-        description: "Динамічний ризик на угоду (%)"
+        description: "Ризик на угоду (%, чистий щомісячний перерахунок)"
         required: true
-        default: "2.00"
+        default: "1.50"
         type: string
       save_to_repo:
         description: "Зберегти звіти у папку reports/ репозиторію"
@@ -53,10 +54,10 @@ permissions:
   contents: write
 
 jobs:
-  profit-engine-250:
-    name: 250 монет (повні 12 міс. 1H+4H) + Двигун прибутку v27.6
+  combined-lab-250:
+    name: 250 монет (1–3 роки + 8h фандинг) + FVG 1H & S1 SHORT Аудит (v27.8)
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 55
     steps:
       - name: Отримати код репозиторію
         uses: actions/checkout@v4
@@ -69,7 +70,7 @@ jobs:
       - name: Автоматична перевірка коду (димовий тест)
         run: python3 tests/test_smoke.py
 
-      - name: Завантажити ПОВНИЙ рік реальних 1H свічок та 8h фандингу (до 250 монет)
+      - name: Завантажити реальні 1H свічки та 8h фандинг (до 250 монет)
         run: |
           python3 scripts/fetch_real_data.py \
             --exchange "${{ inputs.exchange || 'MEXC' }}" \
@@ -77,36 +78,36 @@ jobs:
             --limit "${{ inputs.limit || '250' }}" \
             --workers 5
 
-      - name: Запустити Раунд 6 (v27.6) — Двигун прибутку (8 архітектур + 10 ризик-профілів)
+      - name: Запустити Раунд 7 (v27.8) — FVG 1H + Аудит S1 SHORT (12 конфігурацій + 9 ризиків)
         run: |
-          python3 scripts/profit_engine_test.py \
+          python3 scripts/fvg_entry_lab.py \
             --exchange "${{ inputs.exchange || 'MEXC' }}" \
             --days "${{ inputs.days || '365' }}" \
             --limit "${{ inputs.limit || '250' }}" \
             --deposit "${{ inputs.deposit || '1000' }}" \
-            --risk "${{ inputs.risk || '2.00' }}" \
+            --risk "${{ inputs.risk || '1.50' }}" \
             --no-fetch
 
       - name: Опублікувати звіт у GitHub Actions Summary
         run: |
-          cat reports/profit_v27_6_ua.md >> "$GITHUB_STEP_SUMMARY"
+          cat reports/fvg_and_s1short_v27_8_ua.md >> "$GITHUB_STEP_SUMMARY"
 
       - name: Зберегти звіти як артефакт для завантаження
         uses: actions/upload-artifact@v4
         with:
-          name: real-profit-engine-250-v27-6-ua
+          name: real-combined-lab-250-v27-8-ua
           path: |
-            reports/profit_v27_6_ua.md
-            reports/profit_v27_6_ua.json
-            reports/profit_v27_6_trades.csv
+            reports/fvg_and_s1short_v27_8_ua.md
+            reports/fvg_and_s1short_v27_8_ua.json
+            reports/fvg_and_s1short_v27_8_trades.csv
 
       - name: Закомітити оновлені звіти у репозиторій
         if: ${{ inputs.save_to_repo != false }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add reports/profit_v27_6_ua.md reports/profit_v27_6_ua.json reports/profit_v27_6_trades.csv
+          git add reports/fvg_and_s1short_v27_8_ua.md reports/fvg_and_s1short_v27_8_ua.json reports/fvg_and_s1short_v27_8_trades.csv
           if ! git diff --cached --quiet; then
-            git commit -m "Оновлено Раунд 6 (v27.6): двигун максимального прибутку (250 монет, повний рік, UA)"
+            git commit -m "Оновлено Раунд 7 (v27.8): FVG 1H + аудит S1 SHORT на 250 монетах (UA)"
             git push
           fi
