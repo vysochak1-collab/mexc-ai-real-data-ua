@@ -32,6 +32,7 @@ EXCLUDED_TRADFI = {
     "AMDUSDT", "PLTRUSDT", "QQQUSDT", "SPYUSDT", "INTCUSDT", "HOODUSDT",
     "KORUUSDT", "SOXLUSDT", "SOXSUSDT", "TQQQUSDT", "SQQQUSDT", "UVXYUSDT",
     "ANTHROPICUSDT", "OPENAIUSDT", "SPACEXUSDT", "STRIPEUSDT", "CRCLUSDT", "FIGMAUSDT",
+    "CLUSDT", "BZUSDT", "NGUSDT", "NGASUSDT", "GASUSDT", "GOLDUSDT", "SILVERUSDT", "SPX500USDT", "US500USDT", "US30USDT", "NAS100USDT", "UK100USDT", "GER40USDT", "JPN225USDT", "DXYUSDT", "TESLAUSDT", "SPCXUSDT", "AAOIUSDT", "ARMUSDT", "AVGOUSDT", "MUUSDT", "ORCLUSDT", "SAMSUNGUSDT", "TSMUSDT", "ASMLUSDT", "BABAUSDT", "UBERUSDT", "JPMUSDT", "DISUSDT", "LMTUSDT", "UNHUSDT", "SNOWUSDT", "MRNAUSDT", "PFEUSDT", "BAUSDT", "GSUSDT", "VUSDT", "MAUSDT", "COSTUSDT", "WMTUSDT", "KOUSDT", "PEPUSDT", "CRWDUSDT", "PANWUSDT", "QCOMUSDT", "TXNUSDT", "IBMUSDT", "CSCOUSDT", "ADBEUSDT", "CRMUSDT", "PYPLUSDT", "SMCIUSDT", "DELLUSDT", "HPEUSDT", "RIVNUSDT", "LCIDUSDT", "NIOUSDT", "XPEVUSDT", "LIUSDT", "BIDUUSDT", "JDUSDT", 
 }
 
 
@@ -113,6 +114,10 @@ def precompute_series(bars, funding_pairs):
     lo = [0.0] * n
     cl = [0.0] * n
     vo = [0.0] * n
+    qv = [0.0] * n
+    vol24_usd = [0.0] * n
+    run_qv = 0.0
+    has_qv = False
     ema20 = [0.0] * n
     ema50 = [0.0] * n
     ema200 = [0.0] * n
@@ -132,6 +137,14 @@ def precompute_series(bars, funding_pairs):
 
     for i, b in enumerate(bars):
         ts[i], op[i], hi[i], lo[i], cl[i], vo[i] = int(b[0]), float(b[1]), float(b[2]), float(b[3]), float(b[4]), float(b[5])
+        qvi = float(b[6]) if len(b) > 6 else 0.0
+        qv[i] = qvi
+        if qvi > 0.0:
+            has_qv = True
+        run_qv += qvi
+        if i >= 24:
+            run_qv -= qv[i - 24]
+        vol24_usd[i] = run_qv
         while funding_pairs and f_idx < len(funding_pairs) and funding_pairs[f_idx][0] <= ts[i]:
             last_fund = float(funding_pairs[f_idx][1])
             f_idx += 1
@@ -175,7 +188,7 @@ def precompute_series(bars, funding_pairs):
 
     ts_to_idx = {t: idx for idx, t in enumerate(ts)}
     return {
-        "n": n, "ts": ts, "open": op, "high": hi, "low": lo, "close": cl, "vol": vo,
+        "n": n, "ts": ts, "open": op, "high": hi, "low": lo, "close": cl, "vol": vo, "has_qv": has_qv, "vol24_usd": vol24_usd,
         "ema20": ema20, "ema50": ema50, "ema200": ema200, "atr14": atr14, "rsi14": rsi14,
         "park": park_ratio, "volZ": vol_z20, "fund": fund_bps, "ts_to_idx": ts_to_idx,
     }

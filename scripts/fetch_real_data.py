@@ -44,6 +44,7 @@ EXCLUDED_DISCOVERY = {
     "AMDUSDT", "PLTRUSDT", "QQQUSDT", "SPYUSDT", "INTCUSDT", "HOODUSDT",
     "KORUUSDT", "SOXLUSDT", "SOXSUSDT", "TQQQUSDT", "SQQQUSDT", "UVXYUSDT",
     "ANTHROPICUSDT", "OPENAIUSDT", "SPACEXUSDT", "STRIPEUSDT", "CRCLUSDT", "FIGMAUSDT",
+    "CLUSDT", "BZUSDT", "NGUSDT", "NGASUSDT", "GASUSDT", "GOLDUSDT", "SILVERUSDT", "SPX500USDT", "US500USDT", "US30USDT", "NAS100USDT", "UK100USDT", "GER40USDT", "JPN225USDT", "DXYUSDT", "TESLAUSDT", "SPCXUSDT", "AAOIUSDT", "ARMUSDT", "AVGOUSDT", "MUUSDT", "ORCLUSDT", "SAMSUNGUSDT", "TSMUSDT", "ASMLUSDT", "BABAUSDT", "UBERUSDT", "JPMUSDT", "DISUSDT", "LMTUSDT", "UNHUSDT", "SNOWUSDT", "MRNAUSDT", "PFEUSDT", "BAUSDT", "GSUSDT", "VUSDT", "MAUSDT", "COSTUSDT", "WMTUSDT", "KOUSDT", "PEPUSDT", "CRWDUSDT", "PANWUSDT", "QCOMUSDT", "TXNUSDT", "IBMUSDT", "CSCOUSDT", "ADBEUSDT", "CRMUSDT", "PYPLUSDT", "SMCIUSDT", "DELLUSDT", "HPEUSDT", "RIVNUSDT", "LCIDUSDT", "NIOUSDT", "XPEVUSDT", "LIUSDT", "BIDUUSDT", "JDUSDT", 
 }
 
 
@@ -261,13 +262,15 @@ def fetch_mexc_1h(symbol: str, days: int = 365):
             lows = d.get("low") or []
             closes = d.get("close") or []
             vols = d.get("vol") or []
+            amts = d.get("amount") or []
             n = min(len(times), len(opens), len(highs), len(lows), len(closes))
             for i in range(n):
                 ts_ms = int(times[i]) * 1000
                 o, h, l, c = float(opens[i]), float(highs[i]), float(lows[i]), float(closes[i])
                 v = float(vols[i]) if i < len(vols) else 0.0
+                qv = float(amts[i]) if i < len(amts) else 0.0
                 if c > 0 and h >= l:
-                    bars_map[ts_ms] = [ts_ms, o, h, l, c, v]
+                    bars_map[ts_ms] = [ts_ms, o, h, l, c, v, qv]
         cur_start = cur_end + 3600
         time.sleep(0.02)
     return [bars_map[k] for k in sorted(bars_map.keys())]
@@ -297,8 +300,9 @@ def fetch_gateio_1h(symbol: str, days: int = 365):
                 l = float(row.get("l", 0))
                 c = float(row.get("c", 0))
                 v = float(row.get("v", 0))
+                qv = float(row.get("sum", 0) or 0.0)
                 if ts_ms > 0 and c > 0 and h >= l:
-                    bars_map[ts_ms] = [ts_ms, o, h, l, c, v]
+                    bars_map[ts_ms] = [ts_ms, o, h, l, c, v, qv]
         cur_start = cur_end + 3600
         time.sleep(0.02)
     return [bars_map[k] for k in sorted(bars_map.keys())]
@@ -355,8 +359,9 @@ def fetch_binance_1h(symbol: str, days: int = 365):
                 continue
             ts_ms = int(row[0])
             o, h, l, c, v = float(row[1]), float(row[2]), float(row[3]), float(row[4]), float(row[5])
+            qv = float(row[7]) if len(row) > 7 else (v * c)
             if c > 0 and h >= l:
-                bars_map[ts_ms] = [ts_ms, o, h, l, c, v]
+                bars_map[ts_ms] = [ts_ms, o, h, l, c, v, qv]
             if ts_ms > last_t:
                 last_t = ts_ms
         if len(arr) < 100:
@@ -385,8 +390,9 @@ def fetch_bybit_1h(symbol: str, days: int = 365):
         for row in lst:
             ts_ms = int(row[0])
             o, h, l, c, v = float(row[1]), float(row[2]), float(row[3]), float(row[4]), float(row[5])
+            qv = float(row[6]) if len(row) > 6 else (v * c)
             if c > 0 and h >= l and ts_ms >= start_ms:
-                bars_map[ts_ms] = [ts_ms, o, h, l, c, v]
+                bars_map[ts_ms] = [ts_ms, o, h, l, c, v, qv]
             if ts_ms < earliest:
                 earliest = ts_ms
         if len(lst) < 50 or earliest >= cur_end:
@@ -396,39 +402,91 @@ def fetch_bybit_1h(symbol: str, days: int = 365):
     return [bars_map[k] for k in sorted(bars_map.keys())]
 
 
-def fetch_funding_history(symbol: str):
+def fetch_funding_history(symbol: str, days: int = 365):
+    """Повна багатосторінкова історія 8h фандингу (MEXC -> Gate.io -> Binance) на всю глибину days."""
     pair = to_underscore_pair(symbol)
+    sym = symbol.upper().replace("_", "")
+    now_ms = int(time.time() * 1000)
+    start_ms = now_ms - (days + 5) * 86400 * 1000
     out = {}
 
-    url = f"https://contract.mexc.com/api/v1/contract/funding_rate/history?symbol={urllib.parse.quote(pair)}&page_num=1&page_size=1000"
-    root = http_get_json(url, timeout=7.0, retries=2)
-    if root and root.get("success") and isinstance(root.get("data"), dict):
-        for it in (root["data"].get("resultList") or []):
+    # 1) MEXC пагінація (MEXC обмежує page_size до 100 записів на сторінку -> ~33 дні/стор.)
+    max_pages = min(38, max(4, int((days * 3) / 90) + 3))
+    for page in range(1, max_pages + 1):
+        url = (
+            f"https://contract.mexc.com/api/v1/contract/funding_rate/history"
+            f"?symbol={urllib.parse.quote(pair)}&page_num={page}&page_size=100"
+        )
+        root = http_get_json(url, timeout=7.0, retries=2)
+        if not (root and root.get("success") and isinstance(root.get("data"), dict)):
+            break
+        rows = root["data"].get("resultList") or []
+        if not rows:
+            break
+        min_ts = now_ms
+        added = 0
+        for it in rows:
             ts = int(it.get("settleTime") or 0)
             fr = float(it.get("fundingRate") or 0.0) * 10000.0
             if ts > 0:
+                if ts not in out:
+                    added += 1
                 out[ts] = round(fr, 4)
+                if ts < min_ts:
+                    min_ts = ts
+        if len(rows) < 50 or min_ts <= start_ms or added == 0:
+            break
+        time.sleep(0.015)
 
-    if len(out) < 50:
-        g_url = f"https://api.gateio.ws/api/v4/futures/usdt/funding_rate?contract={urllib.parse.quote(pair)}&limit=1000"
-        arr = http_get_json(g_url, timeout=7.0, retries=2)
-        if isinstance(arr, list):
+    # 2) Gate.io доповнення (до 1000 записів за запит ~333 дні)
+    if len(out) < min(200, days):
+        cur_to = int(time.time())
+        start_sec = int(start_ms / 1000)
+        for _ in range(4):
+            g_url = (
+                f"https://api.gateio.ws/api/v4/futures/usdt/funding_rate"
+                f"?contract={urllib.parse.quote(pair)}&limit=1000&to={cur_to}"
+            )
+            arr = http_get_json(g_url, timeout=7.0, retries=2)
+            if not isinstance(arr, list) or not arr:
+                break
+            min_t = cur_to
             for it in arr:
-                ts = int(float(it.get("t", 0))) * 1000
+                t_sec = int(float(it.get("t", 0)))
+                ts = t_sec * 1000
                 fr = float(it.get("r", 0.0)) * 10000.0
                 if ts > 0:
-                    out[ts] = round(fr, 4)
+                    out.setdefault(ts, round(fr, 4))
+                if t_sec > 0 and t_sec < min_t:
+                    min_t = t_sec
+            if len(arr) < 100 or min_t <= start_sec or min_t >= cur_to:
+                break
+            cur_to = min_t - 1
+            time.sleep(0.02)
 
-    if len(out) < 50:
-        sym = symbol.upper().replace("_", "")
-        b_url = f"https://fapi.binance.com/fapi/v1/fundingRate?symbol={urllib.parse.quote(sym)}&limit=1000"
-        arr = http_get_json(b_url, timeout=7.0, retries=1)
-        if isinstance(arr, list):
+    # 3) Binance резерв (по 1000 записів ~333 дні)
+    if len(out) < min(200, days):
+        cur_s = start_ms
+        for _ in range(4):
+            b_url = (
+                f"https://fapi.binance.com/fapi/v1/fundingRate"
+                f"?symbol={urllib.parse.quote(sym)}&startTime={cur_s}&limit=1000"
+            )
+            arr = http_get_json(b_url, timeout=7.0, retries=1)
+            if not isinstance(arr, list) or not arr:
+                break
+            max_t = cur_s
             for it in arr:
                 ts = int(it.get("fundingTime") or 0)
                 fr = float(it.get("fundingRate") or 0.0) * 10000.0
                 if ts > 0:
-                    out[ts] = round(fr, 4)
+                    out.setdefault(ts, round(fr, 4))
+                if ts > max_t:
+                    max_t = ts
+            if len(arr) < 100 or max_t <= cur_s:
+                break
+            cur_s = max_t + 1
+            time.sleep(0.02)
 
     return [[k, out[k]] for k in sorted(out.keys())]
 
@@ -451,7 +509,7 @@ def load_symbol_dataset(
 ):
     sym = symbol.upper().replace("_", "")
     pref = preferred_exchange.upper().strip()
-    cache_key = f"{pref}_{sym}_{days}d_ua_v2"
+    cache_key = f"{pref}_{sym}_{days}d_ua_v3"
     is_btc = (sym == "BTCUSDT")
     now_ms = int(time.time() * 1000)
     fresh_cutoff_ms = now_ms - 72 * 3_600_000  # Останній бар не старший за 3 дні!
@@ -501,7 +559,7 @@ def load_symbol_dataset(
         best_bars = [merged_map[k] for k in sorted(merged_map.keys())]
         best_source = f"{best_source}+MERGE"
 
-    funding = fetch_funding_history(sym) if len(best_bars) >= 60 else []
+    funding = fetch_funding_history(sym, days=days) if len(best_bars) >= 60 else []
     payload = {"bars": best_bars, "funding": funding}
     if len(best_bars) >= 60:
         put_cached(cache_key, best_source, payload, db_path=db_path)

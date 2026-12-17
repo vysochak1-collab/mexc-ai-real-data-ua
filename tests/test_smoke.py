@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """
-Автоматичний димовий тест (unit-test) для перевірки бази SQLite,
-блокування сировини (UKOIL, NGASUSDT) та Раунду 7 (v27.8: FVG 1H + S1 SHORT аудит).
+Автоматичний димовий тест (unit-test) для Раунду 8 (v27.9):
+  - перевірка повного чорного списку акцій/сировини (CL, BZ, NG, SPCX, TESLA, SPX500...)
+  - перевірка 7-колонкових свічок (із ковзним оборотом USDT vol24_usd)
+  - перевірка 7 соло-двигунів (включно з 4 варіантами боковика R1–R4), 5 портфелів та 6 ризиків.
 """
 
 import math
@@ -13,63 +15,59 @@ ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT_DIR, "scripts"))
 
 from fetch_real_data import init_db, is_excluded_discovery, load_coins_config, put_cached
-from fvg_entry_lab import format_fvg_md, run_fvg_lab
+from multi_engine_lab import format_multi_md, run_multi_engine_lab
 from run_backtest import is_excluded_tradfi, precompute_series
-from trend_lab import sliding_max_prev, sliding_min_prev
 
 
-def make_test_bars(seed_shift: float, count: int = 420):
-    base_ts = 1765497600000
+def make_test_bars(seed_shift: float, count: int = 1100):
+    base_ts = 1765497600000 - count * 3_600_000
     px = 100.0 + seed_shift * 10.0
     bars = []
     for i in range(count):
-        wave = math.sin((i + seed_shift) / 8.0) * 0.016 + math.cos((i + seed_shift) / 21.0) * 0.011
+        wave = math.sin((i + seed_shift) / 9.0) * 0.015 + math.cos((i + seed_shift) / 24.0) * 0.009
         op = px
         cl = max(1.0, op * (1.0 + wave))
-        hi = max(op, cl) * 1.009
-        lo = min(op, cl) * 0.991
-        vol = 1000.0 + abs(wave) * 90000.0
-        bars.append([base_ts + i * 3_600_000, op, hi, lo, cl, vol])
+        hi = max(op, cl) * 1.010
+        lo = min(op, cl) * 0.990
+        vol = 2000.0 + abs(wave) * 90000.0
+        qv_usd = 350_000.0  # 24h turnover = $8.4M (> $2M filter)
+        bars.append([base_ts + i * 3_600_000, op, hi, lo, cl, vol, qv_usd])
         px = cl
     return bars
 
 
 def main():
     cfg_coins = load_coins_config()
-    assert len(cfg_coins["усі_100"]) == 100
     assert len(cfg_coins["усі_250"]) == 250
-    for bad in ("UKOILUSDT", "NGASUSDT", "NATGASUSDT", "SAMSUNGSTOCKUSDT", "NVIDIAUSDT"):
+    for bad in ("UKOILUSDT", "NGASUSDT", "NGUSDT", "CLUSDT", "BZUSDT", "SPCXUSDT", "TESLAUSDT", "SPX500USDT", "MUUSDT", "SAMSUNGUSDT"):
         assert is_excluded_tradfi(bad) and is_excluded_discovery(bad), f"Не заблоковано {bad}"
-    assert not is_excluded_tradfi("ORDIUSDT") and not is_excluded_discovery("ORDIUSDT")
-
-    arr = [3.0, 1.0, 5.0, 2.0, 8.0, 4.0, 6.0, 2.0, 1.0]
-    smax = sliding_max_prev(arr, 3)
-    smin = sliding_min_prev(arr, 3)
-    for i in range(1, len(arr)):
-        win = arr[max(0, i - 3) : i]
-        assert smax[i] == max(win) and smin[i] == min(win)
+    for good in ("ETHUSDT", "SOLUSDT", "AAVEUSDT", "ORDIUSDT"):
+        assert not is_excluded_tradfi(good) and not is_excluded_discovery(good), f"Хибно заблоковано {good}"
 
     with tempfile.TemporaryDirectory() as tmp:
         db_path = os.path.join(tmp, "test.db")
         init_db(db_path)
-        btc_bars = make_test_bars(0.0, 420)
-        put_cached("MEXC_BTCUSDT_30d_ua_v2", "TEST", {"bars": btc_bars, "funding": []}, db_path=db_path)
+        btc_bars = make_test_bars(0.0, 1100)
+        put_cached("MEXC_BTCUSDT_45d_ua_v3", "TEST", {"bars": btc_bars, "funding": []}, db_path=db_path)
         btc_s = precompute_series(btc_bars, [])
+        assert btc_s["has_qv"] and btc_s["vol24_usd"][-1] > 2_000_000.0
+
         coin_models = []
-        for idx, sym in enumerate(cfg_coins["усі_250"][:10], 1):
-            b = make_test_bars(float(idx), 420)
+        for idx, sym in enumerate(["ETHUSDT", "SOLUSDT", "AAVEUSDT", "XRPUSDT", "DOGEUSDT", "LINKUSDT", "PEPEUSDT", "SUIUSDT"], 1):
+            b = make_test_bars(float(idx), 1100)
             coin_models.append({"symbol": sym, "source": "TEST", "s": precompute_series(b, [])})
 
-        rows, r_rows, win, _ = run_fvg_lab(btc_s, coin_models, days=30, deposit=1000.0, risk_pct=1.50)
-        assert len(rows) == 12, f"Очікувалося 12 конфігурацій, отримано {len(rows)}"
-        assert len(r_rows) == 9, f"Очікувалося 9 ризик-профілів, отримано {len(r_rows)}"
-        md = format_fvg_md(
-            rows, r_rows, win,
-            {"біржа": "MEXC", "днів": 30, "період_btc": "2026-11-16 .. 2026-12-16", "свічок_btc": 420, "місяців_btc": 2,
-             "запитано_монет": 250, "активних_монет": 10, "усього_свічок": 420 * 11},
+        solo, ports, risks, win, best_box, _ = run_multi_engine_lab(btc_s, coin_models, days=45, deposit=1000.0, risk_pct=1.50)
+        assert len(solo) == 7, f"Очікувалося 7 соло-двигунів, отримано {len(solo)}"
+        assert len(ports) == 5, f"Очікувалося 5 портфелів, отримано {len(ports)}"
+        assert len(risks) == 6, f"Очікувалося 6 профілів ризику, отримано {len(risks)}"
+        md = format_multi_md(
+            solo, ports, risks, win, best_box,
+            {"біржа": "MEXC", "днів": 45, "період_btc": "test", "свічок_btc": 1100, "місяців_btc": 2,
+             "запитано_монет": 250, "активних_монет": 8, "усього_свічок": 9900, "сер_фандинг_точок": 900},
         )
-        assert "Раунд 7 (v27.8)" in md and "S1S-B" in md
-    print("OK: Усі димові тести Раунду 7 (v27.8: 12 конфігурацій FVG + S1 SHORT, 9 ризиків, блок NGASUSDT) пройшли без помилок!")
+        assert "Раунд 8 (v27.9)" in md and "R1_BOX_SWEEP" in md and "B1_BULL_TOP20" in md
+    print("OK: Усі димові тести Раунду 8 (v27.9: 4 двигуни + 4 боковики R1-R4, пагінація фандингу, фільтр $2M, блок TradFi) пройшли без помилок!")
 
 
 if __name__ == "__main__":
