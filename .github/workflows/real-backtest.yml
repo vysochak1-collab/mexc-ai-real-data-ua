@@ -1,4 +1,4 @@
-name: Раунд 7 (v27.8) — FVG 1H + Поради 6-річного аудиту S1 SHORT (250 монет, UA)
+name: Раунд 8 (v27.9) — Всепогодний 4-Двигунний Портфель + Боковик (3 роки, 250 монет, UA)
 
 on:
   workflow_dispatch:
@@ -15,15 +15,14 @@ on:
           - BYBIT
           - OKX
       days:
-        description: "Глибина історії (днів — 365 = 1 рік, 730 = 2 роки, 1095 = 3 роки)"
+        description: "Глибина історії (днів — 1095 = 3 роки, 730 = 2 роки, 365 = 1 рік)"
         required: true
-        default: "365"
+        default: "1095"
         type: choice
         options:
-          - "365"
-          - "730"
           - "1095"
-          - "180"
+          - "730"
+          - "365"
       limit:
         description: "Кількість монет для тесту"
         required: true
@@ -33,14 +32,13 @@ on:
           - "250"
           - "150"
           - "100"
-          - "50"
       deposit:
         description: "Стартовий депозит ($ USDT)"
         required: true
         default: "1000"
         type: string
       risk:
-        description: "Ризик на угоду (%, чистий щомісячний перерахунок)"
+        description: "Базовий ризик на угоду (%, чистий щомісячний перерахунок)"
         required: true
         default: "1.50"
         type: string
@@ -54,8 +52,8 @@ permissions:
   contents: write
 
 jobs:
-  combined-lab-250:
-    name: 250 монет (1–3 роки + 8h фандинг) + FVG 1H & S1 SHORT Аудит (v27.8)
+  multi-engine-lab-250:
+    name: 250 монет (3 роки + повний 8h фандинг + фільтр $2M) + 4 Двигуни та Боковик (v27.9)
     runs-on: ubuntu-latest
     timeout-minutes: 55
     steps:
@@ -70,19 +68,19 @@ jobs:
       - name: Автоматична перевірка коду (димовий тест)
         run: python3 tests/test_smoke.py
 
-      - name: Завантажити реальні 1H свічки та 8h фандинг (до 250 монет)
+      - name: Завантажити реальні 1H свічки, оборот USDT та повний 8h фандинг (до 250 монет)
         run: |
           python3 scripts/fetch_real_data.py \
             --exchange "${{ inputs.exchange || 'MEXC' }}" \
-            --days "${{ inputs.days || '365' }}" \
+            --days "${{ inputs.days || '1095' }}" \
             --limit "${{ inputs.limit || '250' }}" \
             --workers 5
 
-      - name: Запустити Раунд 7 (v27.8) — FVG 1H + Аудит S1 SHORT (12 конфігурацій + 9 ризиків)
+      - name: Запустити Раунд 8 (v27.9) — 7 соло-двигунів + 5 портфелів + 6 профілів ризику
         run: |
-          python3 scripts/fvg_entry_lab.py \
+          python3 scripts/multi_engine_lab.py \
             --exchange "${{ inputs.exchange || 'MEXC' }}" \
-            --days "${{ inputs.days || '365' }}" \
+            --days "${{ inputs.days || '1095' }}" \
             --limit "${{ inputs.limit || '250' }}" \
             --deposit "${{ inputs.deposit || '1000' }}" \
             --risk "${{ inputs.risk || '1.50' }}" \
@@ -90,24 +88,24 @@ jobs:
 
       - name: Опублікувати звіт у GitHub Actions Summary
         run: |
-          cat reports/fvg_and_s1short_v27_8_ua.md >> "$GITHUB_STEP_SUMMARY"
+          cat reports/multi_engine_v27_9_ua.md >> "$GITHUB_STEP_SUMMARY"
 
       - name: Зберегти звіти як артефакт для завантаження
         uses: actions/upload-artifact@v4
         with:
-          name: real-combined-lab-250-v27-8-ua
+          name: real-multi-engine-250-v27-9-ua
           path: |
-            reports/fvg_and_s1short_v27_8_ua.md
-            reports/fvg_and_s1short_v27_8_ua.json
-            reports/fvg_and_s1short_v27_8_trades.csv
+            reports/multi_engine_v27_9_ua.md
+            reports/multi_engine_v27_9_ua.json
+            reports/multi_engine_v27_9_trades.csv
 
       - name: Закомітити оновлені звіти у репозиторій
         if: ${{ inputs.save_to_repo != false }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add reports/fvg_and_s1short_v27_8_ua.md reports/fvg_and_s1short_v27_8_ua.json reports/fvg_and_s1short_v27_8_trades.csv
+          git add reports/multi_engine_v27_9_ua.md reports/multi_engine_v27_9_ua.json reports/multi_engine_v27_9_trades.csv
           if ! git diff --cached --quiet; then
-            git commit -m "Оновлено Раунд 7 (v27.8): FVG 1H + аудит S1 SHORT на 250 монетах (UA)"
+            git commit -m "Оновлено Раунд 8 (v27.9): Всепогодний 4-Двигунний Портфель + Боковик (250 монет, UA)"
             git push
           fi
