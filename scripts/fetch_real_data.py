@@ -38,7 +38,7 @@ DB_LOCK = threading.Lock()
 EXCLUDED_DISCOVERY = {
     "BTCUSDT", "PAXGUSDT", "XAUTUSDT", "USDCUSDT", "FDUSDUSDT", "TUSDUSDT", "USDPUSDT",
     "DAIUSDT", "EURUSDT", "GBPUSDT", "AUDUSDT", "JPYUSDT", "XAGUSDT", "USTCUSDT",
-    "SPXUSDT", "NDXUSDT", "USOILUSDT", "UKOILUSDT", "WTIUSDT", "BRENTUSDT", "XPTUSDT", "XPDUSDT", "NATGASUSDT", "COPPERUSDT", "BTCSTUSDT", "BTCDOMUSDT", "DEFIUSDT",
+    "SPXUSDT", "NDXUSDT", "USOILUSDT", "UKOILUSDT", "WTIUSDT", "BRENTUSDT", "XPTUSDT", "XPDUSDT", "NATGASUSDT", "NGASUSDT", "GASUSDT", "GOLDUSDT", "SILVERUSDT", "COPPERUSDT", "BTCSTUSDT", "BTCDOMUSDT", "DEFIUSDT",
     "NVIDIAUSDT", "NVDAUSDT", "TSLAUSDT", "AAPLUSDT", "MSFTUSDT", "AMZNUSDT",
     "METAUSDT", "GOOGLUSDT", "GOOGUSDT", "COINUSDT", "MSTRUSDT", "NFLXUSDT",
     "AMDUSDT", "PLTRUSDT", "QQQUSDT", "SPYUSDT", "INTCUSDT", "HOODUSDT",
@@ -53,7 +53,7 @@ def is_excluded_discovery(symbol: str) -> bool:
         s in EXCLUDED_DISCOVERY
         or s.endswith("STOCKUSDT")
         or s.endswith("ETFUSDT")
-        or s.endswith("OILUSDT")
+        or s.endswith("OILUSDT") or s.endswith("GASUSDT")
         or s.startswith(("XAU", "XAG", "USD", "EUR", "GBP", "JPY"))
         or not s.endswith("USDT")
         or len(s) < 5

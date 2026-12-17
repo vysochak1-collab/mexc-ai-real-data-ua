@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 Автоматичний димовий тест (unit-test) для перевірки бази SQLite,
-пулу 250 монет, виключення сировини (UKOIL) та Раунду 6 (profit_engine_test.py).
+блокування сировини (UKOIL, NGASUSDT) та Раунду 7 (v27.8: FVG 1H + S1 SHORT аудит).
 """
 
 import math
@@ -13,7 +13,7 @@ ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT_DIR, "scripts"))
 
 from fetch_real_data import init_db, is_excluded_discovery, load_coins_config, put_cached
-from profit_engine_test import format_profit_md, run_profit_engine
+from fvg_entry_lab import format_fvg_md, run_fvg_lab
 from run_backtest import is_excluded_tradfi, precompute_series
 from trend_lab import sliding_max_prev, sliding_min_prev
 
@@ -38,8 +38,8 @@ def main():
     cfg_coins = load_coins_config()
     assert len(cfg_coins["усі_100"]) == 100
     assert len(cfg_coins["усі_250"]) == 250
-    assert is_excluded_tradfi("UKOILUSDT") and is_excluded_discovery("UKOILUSDT")
-    assert is_excluded_tradfi("SAMSUNGSTOCKUSDT") and is_excluded_discovery("NVIDIAUSDT")
+    for bad in ("UKOILUSDT", "NGASUSDT", "NATGASUSDT", "SAMSUNGSTOCKUSDT", "NVIDIAUSDT"):
+        assert is_excluded_tradfi(bad) and is_excluded_discovery(bad), f"Не заблоковано {bad}"
     assert not is_excluded_tradfi("ORDIUSDT") and not is_excluded_discovery("ORDIUSDT")
 
     arr = [3.0, 1.0, 5.0, 2.0, 8.0, 4.0, 6.0, 2.0, 1.0]
@@ -60,16 +60,16 @@ def main():
             b = make_test_bars(float(idx), 420)
             coin_models.append({"symbol": sym, "source": "TEST", "s": precompute_series(b, [])})
 
-        c_rows, r_rows, win, _ = run_profit_engine(btc_s, coin_models, days=30, deposit=1000.0, risk_pct=2.00)
-        assert len(c_rows) == 8, f"Очікувалося 8 архітектур, отримано {len(c_rows)}"
-        assert len(r_rows) == 10, f"Очікувалося 10 ризик-профілів, отримано {len(r_rows)}"
-        md = format_profit_md(
-            c_rows, r_rows, win,
+        rows, r_rows, win, _ = run_fvg_lab(btc_s, coin_models, days=30, deposit=1000.0, risk_pct=1.50)
+        assert len(rows) == 12, f"Очікувалося 12 конфігурацій, отримано {len(rows)}"
+        assert len(r_rows) == 9, f"Очікувалося 9 ризик-профілів, отримано {len(r_rows)}"
+        md = format_fvg_md(
+            rows, r_rows, win,
             {"біржа": "MEXC", "днів": 30, "період_btc": "2026-11-16 .. 2026-12-16", "свічок_btc": 420, "місяців_btc": 2,
              "запитано_монет": 250, "активних_монет": 10, "усього_свічок": 420 * 11},
         )
-        assert "Раунд 6 (v27.6)" in md and "Перевірка повноти періоду BTCUSDT" in md
-    print("OK: Усі димові тести Раунду 6 (v27.6: повний BTC-контроль, пірамідинг, 8 архітектур, 10 ризиків) пройшли без помилок!")
+        assert "Раунд 7 (v27.8)" in md and "S1S-B" in md
+    print("OK: Усі димові тести Раунду 7 (v27.8: 12 конфігурацій FVG + S1 SHORT, 9 ризиків, блок NGASUSDT) пройшли без помилок!")
 
 
 if __name__ == "__main__":
