@@ -244,7 +244,7 @@ def fetch_mexc_1h(symbol: str, days: int = 365):
     pair = to_underscore_pair(symbol)
     now_sec = int(time.time())
     start_sec = now_sec - days * 86400
-    chunk_sec = 1800 * 3600
+    chunk_sec = 900 * 3600
     bars_map = {}
     cur_start = start_sec
     while cur_start < now_sec:
@@ -280,7 +280,7 @@ def fetch_gateio_1h(symbol: str, days: int = 365):
     pair = to_underscore_pair(symbol)
     now_sec = int(time.time())
     start_sec = now_sec - days * 86400
-    chunk_sec = 1800 * 3600
+    chunk_sec = 900 * 3600
     bars_map = {}
     cur_start = start_sec
     while cur_start < now_sec:
@@ -402,6 +402,42 @@ def fetch_bybit_1h(symbol: str, days: int = 365):
     return [bars_map[k] for k in sorted(bars_map.keys())]
 
 
+def fetch_binance_vision_1h(symbol: str, days: int = 365):
+    """Публічний архів Binance Data Vision (не блокується на US-серверах GitHub Actions) — 100% без прогалин."""
+    sym = symbol.upper().replace("_", "")
+    if sym.startswith("1000"):
+        sym = sym[4:]
+    now_ms = int(time.time() * 1000)
+    start_ms = now_ms - days * 86400 * 1000
+    bars_map = {}
+    cur_start = start_ms
+    for _ in range(max(12, int((days * 24) / 950) + 4)):
+        if cur_start >= now_ms:
+            break
+        url = (
+            f"https://data-api.binance.vision/api/v3/klines?symbol={urllib.parse.quote(sym)}"
+            f"&interval=1h&startTime={cur_start}&limit=1000"
+        )
+        arr = http_get_json(url, timeout=9.0, retries=2)
+        if not isinstance(arr, list) or not arr:
+            break
+        last_t = cur_start
+        for row in arr:
+            if not isinstance(row, list) or len(row) < 8:
+                continue
+            ts_ms = int(row[0])
+            o, h, l, c, v, qv = float(row[1]), float(row[2]), float(row[3]), float(row[4]), float(row[5]), float(row[7])
+            if c > 0 and h >= l:
+                bars_map[ts_ms] = [ts_ms, o, h, l, c, v, qv]
+            if ts_ms > last_t:
+                last_t = ts_ms
+        if len(arr) < 100 or last_t <= cur_start:
+            break
+        cur_start = last_t + 3_600_000
+        time.sleep(0.015)
+    return [bars_map[k] for k in sorted(bars_map.keys())]
+
+
 def fetch_funding_history(symbol: str, days: int = 365):
     """Повна багатосторінкова історія 8h фандингу (MEXC -> Gate.io -> Binance) на всю глибину days."""
     pair = to_underscore_pair(symbol)
@@ -497,6 +533,7 @@ FETCHERS = {
     "OKX": fetch_okx_1h,
     "BINANCE": fetch_binance_1h,
     "BYBIT": fetch_bybit_1h,
+    "BINANCE_VISION": fetch_binance_vision_1h,
 }
 
 
@@ -509,7 +546,7 @@ def load_symbol_dataset(
 ):
     sym = symbol.upper().replace("_", "")
     pref = preferred_exchange.upper().strip()
-    cache_key = f"{pref}_{sym}_{days}d_ua_v3"
+    cache_key = f"{pref}_{sym}_{days}d_ua_v4"
     is_btc = (sym == "BTCUSDT")
     now_ms = int(time.time() * 1000)
     fresh_cutoff_ms = now_ms - 72 * 3_600_000  # Останній бар не старший за 3 дні!
@@ -529,7 +566,7 @@ def load_symbol_dataset(
             if (not is_btc) or is_complete(payload.get("bars", [])):
                 return {"symbol": sym, "source": source, "cached": True, **payload}
 
-    order = [pref] + [ex for ex in ("GATEIO", "OKX", "MEXC", "BINANCE", "BYBIT") if ex != pref]
+    order = [pref] + [ex for ex in ("BINANCE_VISION", "GATEIO", "OKX", "MEXC", "BINANCE", "BYBIT") if ex != pref]
     merged_map = {}
     best_bars = []
     best_source = pref
@@ -555,7 +592,7 @@ def load_symbol_dataset(
                 best_source = f"{best_source}+MERGE"
                 break
 
-    if is_btc and len(merged_map) > len(best_bars):
+    if len(merged_map) > len(best_bars) and (is_btc or len(best_bars) < int(days * 24 * 0.85)):
         best_bars = [merged_map[k] for k in sorted(merged_map.keys())]
         best_source = f"{best_source}+MERGE"
 
