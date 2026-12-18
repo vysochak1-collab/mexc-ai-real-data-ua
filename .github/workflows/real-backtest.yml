@@ -1,4 +1,4 @@
-name: Раунд 8 (v27.9) — Всепогодний 4-Двигунний Портфель + Боковик (3 роки, 250 монет, UA)
+name: Раунд 9 (v27.10) — Великий Турнір Усіх 16 Ідей (3 роки, 250 монет, UA)
 
 on:
   workflow_dispatch:
@@ -15,7 +15,7 @@ on:
           - BYBIT
           - OKX
       days:
-        description: "Глибина історії (днів — 1095 = 3 роки, 730 = 2 роки, 365 = 1 рік)"
+        description: "Глибина історії (днів — 1095 = повні 3 роки без прогалин)"
         required: true
         default: "1095"
         type: choice
@@ -52,8 +52,8 @@ permissions:
   contents: write
 
 jobs:
-  multi-engine-lab-250:
-    name: 250 монет (3 роки + повний 8h фандинг + фільтр $2M) + 4 Двигуни та Боковик (v27.9)
+  grand-alpha-lab-250:
+    name: 250 монет (повні 36 міс. + 8h фандинг + $2M) + Великий Турнір 16 Ідей (v27.10)
     runs-on: ubuntu-latest
     timeout-minutes: 55
     steps:
@@ -68,7 +68,7 @@ jobs:
       - name: Автоматична перевірка коду (димовий тест)
         run: python3 tests/test_smoke.py
 
-      - name: Завантажити реальні 1H свічки, оборот USDT та повний 8h фандинг (до 250 монет)
+      - name: Завантажити безперервні 3 роки 1H свічок, оборот USDT та повний 8h фандинг (до 250 монет)
         run: |
           python3 scripts/fetch_real_data.py \
             --exchange "${{ inputs.exchange || 'MEXC' }}" \
@@ -76,9 +76,9 @@ jobs:
             --limit "${{ inputs.limit || '250' }}" \
             --workers 5
 
-      - name: Запустити Раунд 8 (v27.9) — 7 соло-двигунів + 5 портфелів + 6 профілів ризику
+      - name: Запустити Раунд 9 (v27.10) — 12 стратегій + 4 бустери + 6 мега-портфелів + прогноз 2027
         run: |
-          python3 scripts/multi_engine_lab.py \
+          python3 scripts/grand_alpha_lab.py \
             --exchange "${{ inputs.exchange || 'MEXC' }}" \
             --days "${{ inputs.days || '1095' }}" \
             --limit "${{ inputs.limit || '250' }}" \
@@ -88,24 +88,24 @@ jobs:
 
       - name: Опублікувати звіт у GitHub Actions Summary
         run: |
-          cat reports/multi_engine_v27_9_ua.md >> "$GITHUB_STEP_SUMMARY"
+          cat reports/grand_alpha_v27_10_ua.md >> "$GITHUB_STEP_SUMMARY"
 
       - name: Зберегти звіти як артефакт для завантаження
         uses: actions/upload-artifact@v4
         with:
-          name: real-multi-engine-250-v27-9-ua
+          name: real-grand-alpha-250-v27-10-ua
           path: |
-            reports/multi_engine_v27_9_ua.md
-            reports/multi_engine_v27_9_ua.json
-            reports/multi_engine_v27_9_trades.csv
+            reports/grand_alpha_v27_10_ua.md
+            reports/grand_alpha_v27_10_ua.json
+            reports/grand_alpha_v27_10_trades.csv
 
       - name: Закомітити оновлені звіти у репозиторій
         if: ${{ inputs.save_to_repo != false }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add reports/multi_engine_v27_9_ua.md reports/multi_engine_v27_9_ua.json reports/multi_engine_v27_9_trades.csv
+          git add reports/grand_alpha_v27_10_ua.md reports/grand_alpha_v27_10_ua.json reports/grand_alpha_v27_10_trades.csv
           if ! git diff --cached --quiet; then
-            git commit -m "Оновлено Раунд 8 (v27.9): Всепогодний 4-Двигунний Портфель + Боковик (250 монет, UA)"
+            git commit -m "Оновлено Раунд 9 (v27.10): Великий Турнір Усіх 16 Ідей (3 роки, 250 монет, UA)"
             git push
           fi
