@@ -1,44 +1,42 @@
-name: Раунд 9 (v27.10) — Великий Турнір Усіх 16 Ідей (3 роки, 250 монет, UA)
+name: Раунд 10 (v27.11) — 15m Мікроструктура: CVD + Perp/Spot Basis + OI + 24/7 Бот (UA)
 
 on:
   workflow_dispatch:
     inputs:
       exchange:
-        description: "Пріоритетна біржа для свічок"
+        description: "Пріоритетна біржа для 15m перп-свічок"
         required: true
         default: "MEXC"
         type: choice
         options:
           - MEXC
           - GATEIO
-          - BINANCE
-          - BYBIT
           - OKX
       days:
-        description: "Глибина історії (днів — 1095 = повні 3 роки без прогалин)"
+        description: "Глибина 15m історії (180 = півроку швидко, 365 = повний рік)"
         required: true
-        default: "1095"
+        default: "365"
         type: choice
         options:
-          - "1095"
-          - "730"
           - "365"
+          - "180"
+          - "90"
       limit:
-        description: "Кількість монет для тесту"
+        description: "Кількість ТОП ліквідних пар (вузький спред)"
         required: true
-        default: "250"
+        default: "40"
         type: choice
         options:
-          - "250"
-          - "150"
-          - "100"
+          - "40"
+          - "30"
+          - "20"
       deposit:
         description: "Стартовий депозит ($ USDT)"
         required: true
         default: "1000"
         type: string
       risk:
-        description: "Базовий ризик на угоду (%, чистий щомісячний перерахунок)"
+        description: "Базовий ризик на угоду (%, щомісячний перерахунок)"
         required: true
         default: "1.50"
         type: string
@@ -52,8 +50,8 @@ permissions:
   contents: write
 
 jobs:
-  grand-alpha-lab-250:
-    name: 250 монет (повні 36 міс. + 8h фандинг + $2M) + Великий Турнір 16 Ідей (v27.10)
+  microstructure-15m-lab:
+    name: 40 ТОП-пар (15m Spot CVD + Perp Basis + Real OI/Liq + 8h Fund) + 24/7 Бот (v27.11)
     runs-on: ubuntu-latest
     timeout-minutes: 55
     steps:
@@ -68,44 +66,44 @@ jobs:
       - name: Автоматична перевірка коду (димовий тест)
         run: python3 tests/test_smoke.py
 
-      - name: Завантажити безперервні 3 роки 1H свічок, оборот USDT та повний 8h фандинг (до 250 монет)
+      - name: Завантажити реальну 15m мікроструктуру (Spot CVD + MEXC Perp + Gate OI/Liq + 8h фандинг)
         run: |
-          python3 scripts/fetch_real_data.py \
+          python3 scripts/fetch_microstructure_15m.py \
             --exchange "${{ inputs.exchange || 'MEXC' }}" \
-            --days "${{ inputs.days || '1095' }}" \
-            --limit "${{ inputs.limit || '250' }}" \
-            --workers 5
+            --days "${{ inputs.days || '365' }}" \
+            --limit "${{ inputs.limit || '40' }}" \
+            --workers 6
 
-      - name: Запустити Раунд 9 (v27.10) — 12 стратегій + 4 бустери + 6 мега-портфелів + прогноз 2027
+      - name: Запустити Раунд 10 (v27.11) — 10 стратегій 15m + Стрес комісій + 24/7 vs Сон
         run: |
-          python3 scripts/grand_alpha_lab.py \
+          python3 scripts/microstructure_15m_lab.py \
             --exchange "${{ inputs.exchange || 'MEXC' }}" \
-            --days "${{ inputs.days || '1095' }}" \
-            --limit "${{ inputs.limit || '250' }}" \
+            --days "${{ inputs.days || '365' }}" \
+            --limit "${{ inputs.limit || '40' }}" \
             --deposit "${{ inputs.deposit || '1000' }}" \
             --risk "${{ inputs.risk || '1.50' }}" \
             --no-fetch
 
       - name: Опублікувати звіт у GitHub Actions Summary
         run: |
-          cat reports/grand_alpha_v27_10_ua.md >> "$GITHUB_STEP_SUMMARY"
+          cat reports/microstructure_15m_v27_11_ua.md >> "$GITHUB_STEP_SUMMARY"
 
       - name: Зберегти звіти як артефакт для завантаження
         uses: actions/upload-artifact@v4
         with:
-          name: real-grand-alpha-250-v27-10-ua
+          name: real-microstructure-15m-v27-11-ua
           path: |
-            reports/grand_alpha_v27_10_ua.md
-            reports/grand_alpha_v27_10_ua.json
-            reports/grand_alpha_v27_10_trades.csv
+            reports/microstructure_15m_v27_11_ua.md
+            reports/microstructure_15m_v27_11_ua.json
+            reports/microstructure_15m_v27_11_trades.csv
 
       - name: Закомітити оновлені звіти у репозиторій
         if: ${{ inputs.save_to_repo != false }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add reports/grand_alpha_v27_10_ua.md reports/grand_alpha_v27_10_ua.json reports/grand_alpha_v27_10_trades.csv
+          git add reports/microstructure_15m_v27_11_ua.md reports/microstructure_15m_v27_11_ua.json reports/microstructure_15m_v27_11_trades.csv
           if ! git diff --cached --quiet; then
-            git commit -m "Оновлено Раунд 9 (v27.10): Великий Турнір Усіх 16 Ідей (3 роки, 250 монет, UA)"
+            git commit -m "Оновлено Раунд 10 (v27.11): Лабораторія 15m Мікроструктури (CVD + Basis + OI + 24/7, UA)"
             git push
           fi
