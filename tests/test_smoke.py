@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """
-Автоматичний димовий тест (unit-test) для Раунду 9 (v27.10):
-  - перевірка 12 незалежних стратегій, 4 бустерів (BE_UNLOCK/PYR2/HALFCUT),
-    6 мега-портфелів (вкл. Спот-штангу та Фандинг-кері) та 6 профілів ризику.
+Автоматичний димовий тест (unit-test) для Раунду 10 (v27.11):
+  - перевірка merge_spot_and_perp_15m (CVD + Perp/Spot Basis) та SQLite кешу micro15m_cache
+  - перевірка 10 стратегій на 15m, стрес-тесту комісій та 24/7 проти нічного сну.
 """
 
 import math
@@ -13,61 +13,72 @@ import tempfile
 ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT_DIR, "scripts"))
 
-from fetch_real_data import FETCHERS, init_db, is_excluded_discovery, load_coins_config, put_cached
-from grand_alpha_lab import format_grand_md, run_grand_alpha_lab
-from run_backtest import is_excluded_tradfi, precompute_series
+from fetch_microstructure_15m import (
+    TOP40_LIQUID_MICRO,
+    init_micro_db,
+    merge_spot_and_perp_15m,
+    put_micro_cached,
+)
+from microstructure_15m_lab import (
+    format_micro_md,
+    precompute_micro15m_series,
+    run_micro15m_lab,
+)
 
 
-def make_test_bars(seed_shift: float, count: int = 1100):
-    base_ts = 1765497600000 - count * 3_600_000
-    px = 100.0 + seed_shift * 10.0
-    bars = []
+def make_micro_bars(seed_shift: float, count: int = 1200):
+    base_ts = 1765497600000 - count * 900_000
+    px = 100.0 + seed_shift * 15.0
+    perp, spot, oi_liq = [], [], []
     for i in range(count):
-        wave = math.sin((i + seed_shift) / 9.0) * 0.016 + math.cos((i + seed_shift) / 24.0) * 0.010
+        wave = math.sin((i + seed_shift) / 14.0) * 0.008 + math.cos((i + seed_shift) / 37.0) * 0.005
         op = px
         cl = max(1.0, op * (1.0 + wave))
-        hi = max(op, cl) * 1.012
-        lo = min(op, cl) * 0.988
-        vol = 2000.0 + abs(wave) * 90000.0
-        qv_usd = 400_000.0  # 24h turnover = $9.6M
-        bars.append([base_ts + i * 3_600_000, op, hi, lo, cl, vol, qv_usd])
+        hi = max(op, cl) * 1.006
+        lo = min(op, cl) * 0.994
+        vol = 5000.0 + abs(wave) * 180000.0
+        ts = base_ts + i * 900_000
+        # Штучний базис коливається ±35 bps для перевірки M3/M4
+        basis_frac = math.sin(i / 25.0 + seed_shift) * 0.0038
+        sp_c = cl / (1.0 + basis_frac)
+        tb = vol * (0.5 + 0.35 * math.sin(i / 6.0 + seed_shift))
+        perp.append([ts, op, hi, lo, cl, vol, vol * cl])
+        spot.append([ts, op, hi, lo, sp_c, vol, vol * sp_c, tb, tb * sp_c])
+        if i % 4 == 0:
+            oi_liq.append([ts, 50_000_000.0 * (1.0 + 0.03 * math.cos(i / 18.0)), 80_000.0 if wave < -0.009 else 0.0, 0.0, 1.0])
         px = cl
-    return bars
+    merged, b_ok, c_ok = merge_spot_and_perp_15m(perp, spot)
+    assert b_ok == count and c_ok == count
+    return merged, oi_liq
 
 
 def main():
-    assert "BINANCE_VISION" in FETCHERS
-    cfg_coins = load_coins_config()
-    assert len(cfg_coins["усі_250"]) == 250
-    for bad in ("UKOILUSDT", "NGASUSDT", "NGUSDT", "CLUSDT", "BZUSDT", "SPCXUSDT", "TESLAUSDT", "SPX500USDT"):
-        assert is_excluded_tradfi(bad) and is_excluded_discovery(bad), f"Не заблоковано {bad}"
-
+    assert len(TOP40_LIQUID_MICRO) == 40
     with tempfile.TemporaryDirectory() as tmp:
-        db_path = os.path.join(tmp, "test.db")
-        init_db(db_path)
-        btc_bars = make_test_bars(0.0, 1100)
-        put_cached("MEXC_BTCUSDT_45d_ua_v4", "TEST", {"bars": btc_bars, "funding": []}, db_path=db_path)
-        btc_s = precompute_series(btc_bars, [])
+        db_path = os.path.join(tmp, "micro.db")
+        init_micro_db(db_path)
+        btc_bars, btc_oi = make_micro_bars(0.0, 1200)
+        put_micro_cached("TEST_BTC_15m", "BTCUSDT", "TEST", {"bars": btc_bars, "funding": [], "oi_liq": btc_oi}, db_path=db_path)
+        btc_s = precompute_micro15m_series(btc_bars, [], btc_oi)
 
-        syms = ["ETHUSDT", "SOLUSDT", "AAVEUSDT", "XRPUSDT", "DOGEUSDT", "LINKUSDT", "PEPEUSDT", "SUIUSDT", "TAOUSDT", "FETUSDT"]
         coin_models = []
-        for idx, sym in enumerate(syms, 1):
-            b = make_test_bars(float(idx), 1100)
-            coin_models.append({"symbol": sym, "source": "TEST", "s": precompute_series(b, [])})
+        for idx, sym in enumerate(["ETHUSDT", "SOLUSDT", "XRPUSDT", "DOGEUSDT", "SUIUSDT"], 1):
+            mb, moi = make_micro_bars(float(idx), 1200)
+            coin_models.append({"symbol": sym, "source": "TEST", "s": precompute_micro15m_series(mb, [], moi)})
 
-        solo, boost, mega, risks, win, mext, _ = run_grand_alpha_lab(btc_s, coin_models, days=45, deposit=1000.0, risk_pct=1.50)
-        assert len(solo) == 12, f"Очікувалося 12 соло-стратегій, отримано {len(solo)}"
-        assert len(boost) == 5, f"Очікувалося 5 бустерів, отримано {len(boost)}"
-        assert len(mega) == 6, f"Очікувалося 6 мега-портфелів, отримано {len(mega)}"
+        solo, ports, risks, mext, _ = run_micro15m_lab(btc_s, coin_models, days=12, deposit=1000.0, risk_pct=1.50)
+        assert len(solo) == 10, f"Очікувалося 10 соло-стратегій, отримано {len(solo)}"
+        assert len(ports) == 4, f"Очікувалося 4 портфелі/стреси, отримано {len(ports)}"
         assert len(risks) == 6, f"Очікувалося 6 профілів ризику, отримано {len(risks)}"
-        md = format_grand_md(
-            solo, boost, mega, risks, win,
-            {"біржа": "MEXC", "днів": 45, "період_btc": "test", "свічок_btc": 1100, "місяців_btc": 2,
-             "запитано_монет": 250, "активних_монет": 10, "усього_свічок": 12100, "сер_фандинг_точок": 900},
+        md = format_micro_md(
+            solo, ports, risks,
+            {"біржа": "MEXC", "днів": 12, "днів_факт": 12, "період_btc": "test", "свічок_btc": 1200,
+             "запитано_монет": 5, "активних_монет": 5, "усього_свічок": 7200,
+             "cvd_pct": 100.0, "basis_pct": 100.0, "oi_pct": 100.0},
             mext,
         )
-        assert "Раунд 9 (v27.10)" in md and "LS1_PAIR_SPREAD" in md and "MEGA-F" in md
-    print("OK: Усі димові тести Раунду 9 (v27.10: 12 стратегій + 4 бустери + 6 мега-портфелів + Binance Vision gapless) пройшли без помилок!")
+        assert "Раунд 10 (v27.11)" in md and "M3_BASIS_SNAPBACK" in md and "MICRO-C" in md
+    print("OK: Усі димові тести Раунду 10 (v27.11: 15m CVD + Basis + Real OI/Liq + 24/7 Бот + Стрес комісій) пройшли без помилок!")
 
 
 if __name__ == "__main__":
