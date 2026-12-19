@@ -1,4 +1,4 @@
-name: Раунд 10 (v27.11) — 15m Мікроструктура: CVD + Perp/Spot Basis + OI + 24/7 Бот (UA)
+name: "Раунд 10 (v27.11) — 15m Мікроструктура: CVD + Perp/Spot Basis + OI + 24/7 Бот (UA)"
 
 on:
   workflow_dispatch:
@@ -51,7 +51,7 @@ permissions:
 
 jobs:
   microstructure-15m-lab:
-    name: 40 ТОП-пар (15m Spot CVD + Perp Basis + Real OI/Liq + 8h Fund) + 24/7 Бот (v27.11)
+    name: "40 ТОП-пар (15m Spot CVD + Perp Basis + Real OI/Liq + 8h Fund) + 24/7 Бот (v27.11)"
     runs-on: ubuntu-latest
     timeout-minutes: 55
     steps:
